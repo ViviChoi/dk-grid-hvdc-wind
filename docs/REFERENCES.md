@@ -28,3 +28,8 @@
 6. **European Exchange Rate Mechanism II (ERM II) — DKK/EUR Central Rate**
    - European Central Bank / Danmarks Nationalbank official ERM II central parity: `7.46038 DKK = 1 EUR` (with ±2.25% fluctuation band, effectively maintained near ±0.5% in practice).
    - Used to audit native `EUR` price columns against `DKK` price columns in Energinet Energi Data Service (`DKK / EUR` bounded within `[7.2, 7.7]`).
+
+7. **Pinned Runtime & Web Cockpit Stack**
+   - Python `3.11.17` (`requires-python = ">=3.11,<3.12"`).
+   - Cloud web runtime (`requirements.txt`, 5 packages): `numpy==2.4.6`, `pandas==2.3.3`, `plotly==7.2.0`, `pyarrow==26.0.1`, `streamlit==1.68.0`.
+   - Offline pipeline & verification stack (`requirements-pipeline.txt`, 8 packages): `highspy==1.16.1`, `linopy==0.10.1`, `pandapower==3.5.6`, `pypsa==1.2.4`, `pytest==9.2.0`, `pyyaml==6.0.5`, `requests==2.34.2`, `scipy==1.17.1`.
