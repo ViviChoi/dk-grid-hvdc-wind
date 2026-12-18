@@ -1,0 +1,32 @@
+# Architecture Decision Records & Deviations
+
+> Tracks deliberate engineering decisions, modeling approximations, and empirical API findings.
+
+## ADR-001: Stylized `2 × IEEE 14-Bus` Scaling & Explicit `pandapower` → `PyPSA` Mapping
+- **Context:** Energinet does not publish full nodal 400/150 kV SCADA grid topology or impedances. Additionally, `pypsa.Network.import_from_pandapower_net()` (PyPSA 1.2.4) is marked beta, raises `ValueError: Names for Load must be unique.` on `pandapower.networks.case14()`, omits shunt impedances and transformer tap positions, and emits pandas `FutureWarning`s.
+- **Decision:** Build each asynchronous AC island (`DK1_*`, `DK2_*`) via an explicit, unit-verified mapper from `pandapower.networks.case14()` tables (`bus`, `line`, `trafo`, `shunt`, `load`, `gen`, `ext_grid`), scaling power/thermal ratings by `10×` (`DK1`, `2,590 MW` base peak) and `7×` (`DK2`, `1,813 MW` base peak) while scaling line impedances `r, x` by `1/scale`, susceptance `b` by `scale`, and shunt admittance `g, b` in Siemens as `Y_MVAr * scale / vn_kv^2`. Replace MATPOWER's `9,900 MVA` placeholder thermal ratings with finite Danish-scale line/transformer limits.
+- **Verification:** At `scale = 1.0`, PyPSA `n.pf()` matches `pandapower.runpp(case14(), numba=False)` within `max_dv = 3.99e-4 p.u.` and `max_dp = 0.033 MW` (documented in `reports/phase_0.md`).
+- **Consequence:** Zero hand-coded PTDF/LODF matrices; full shunt + transformer tap fidelity; clean zero-warning compatibility under pytest `-W error::FutureWarning`. All UI/README views disclose that this is a stylized benchmark, not Energinet's real SCADA grid.
+
+## ADR-002: Paired Unidirectional Lossy `PyPSA Link`s for Great Belt HVDC
+- **Context:** A single bidirectional `Link` with `p_min_pu = -1` cannot apply a symmetric `2.5%` converter/cable loss (`efficiency = 0.975`) in both flow directions within linear SCLOPF (`PyPSA` applies `efficiency` only from `bus0` to `bus1`).
+- **Decision:** Represent the `600 MW` Great Belt HVDC corridor exclusively via two complementary unidirectional `PyPSA` `Link` elements:
+  - `GB_DK1_to_DK2`: `bus0 = DK1_b3`, `bus1 = DK2_b3`, `p_nom = 600 MW`, `p_min_pu = 0`, `p_max_pu = 1`, `efficiency = 0.975`, `marginal_cost = 0.01 EUR/MWh`
+  - `GB_DK2_to_DK1`: `bus0 = DK2_b3`, `bus1 = DK1_b3`, `p_nom = 600 MW`, `p_min_pu = 0`, `p_max_pu = 1`, `efficiency = 0.975`, `marginal_cost = 0.01 EUR/MWh`
+- **Verification:** Both the `0.01 EUR/MWh` wheeling cost and the `2.5%` loss make simultaneous counter-flow strictly suboptimal; smoke tests assert `max(min(p_12, p_21)) < 1e-4 MW` and `|p_1 / p_0 + 0.975| < 1e-4`.
+
+## ADR-003: Dual-Island Topology & Dual-Slack AC Power-Flow Audit
+- **Context:** `DK1` (Continental Europe synchronous area) and `DK2` (Nordic synchronous area) share zero AC tie-lines. A single system Slack generator causes a singular Jacobian in AC power flow.
+- **Decision:** Confirm strictly `len(n.sub_networks) == 2` via `n.determine_network_topology()`, assign exactly 1 `Slack` generator per sub-network (`DK1_G_SLACK`, `DK2_G_SLACK`), solve N-1 SCLOPF via native `n.optimize.optimize_security_constrained(branch_outages=..., solver_name="highs")`, fix optimal `generators_t.p_set` and `links_t.p_set`, and run native `n.pf(use_seed=True)` so each island's Slack independently absorbs its own AC resistive losses.
+
+## ADR-004: Energinet EDS 2025 Dataset Cutovers & Great Belt Exchange Source Lock
+- **Context:** Live `/meta/dataset` probing on 2026-12-18 revealed `Transmissionlines` is discontinued (`total=0` for `2025-06-01..2025-06-03`), Day-Ahead switches from `Elspotprices` to `DayAheadPrices` (`PT15M`) after `2025-09-30`, and Imbalance switches from `RegulatingBalancePowerdata` to `ImbalancePrice` (`PT15M`) on `2025-03-04`.
+- **Decision:** Lock active sources in `config/eds_schema_verified.yaml`:
+  - Great Belt historical exchange: `ProductionConsumptionSettlement.ExchangeGreatBelt_MWh` (`+ = import into PriceArea`, so model flow `gb_flow_mw = -DK1.ExchangeGreatBelt_MWh` for `+ = DK1 → DK2`). Measured loss ratio on 2025-01-10 sample: `1.20%–3.58%` (aligning well with `efficiency = 0.975`).
+  - Secondary cross-check table: `GenerationProdTypeExchange.ExchangeGreatBelt`.
+  - All 4 price tables passed native `DKK / EUR` audit against ERM II `7.46038` (`7.45729` to `7.4667`).
+  - Respect Energinet's observed ~4-minute per-dataset cooldown by performing 1 bulk fetch per dataset cached locally in `data/raw/`.
+
+## ADR-005: Dual Dependency Isolation (`requirements.txt` vs `requirements-pipeline.txt`)
+- **Context:** Cloud Streamlit deployment must stay lightweight and avoid heavy solver/C++ wheels (`pypsa`, `pandapower`, `highspy`, `scipy`).
+- **Decision:** Keep `pyproject.toml` `dependencies = []`, root `requirements.txt` restricted strictly to 5 exact-pinned web packages (`numpy==2.4.6`, `pandas==2.3.3`, `plotly==7.2.0`, `pyarrow==26.0.1`, `streamlit==1.68.0`) enforced by `make check-app-env`, and pin the 8 offline grid/solver/test packages separately in `requirements-pipeline.txt`.

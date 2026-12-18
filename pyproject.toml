@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dk-grid"
+version = "0.1.0"
+description = "Stylized dual-island AC+HVDC benchmark (2x IEEE 14-bus + 600 MW Great Belt HVDC) driven by 2025 Energinet DK1/DK2 data"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11,<3.12"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+filterwarnings = ["error::DeprecationWarning", "error::FutureWarning"]
