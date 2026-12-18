@@ -1,0 +1,22 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & local OS files
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# Raw API caches & local scratch/reference folders
+data/raw/
+references/
+study/
+.superpowers/
+*.log
