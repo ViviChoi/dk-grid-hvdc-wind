@@ -15,6 +15,7 @@ datasets:
     price_area_col: "PriceArea"
     value_cols: ["SpotPriceEUR", "SpotPriceDKK"]
     probe_window: "2025-06-01..2025-06-03"
+    # Capped by probe request parameter limit=200 (not full 2-day row count).
     probe_total: 200
     currency_audit:
       count: 198
@@ -32,6 +33,7 @@ datasets:
     price_area_col: "PriceArea"
     value_cols: ["DayAheadPriceEUR", "DayAheadPriceDKK"]
     probe_window: "2025-10-05..2025-10-07"
+    # Capped by probe request parameter limit=200 (not full 2-day row count).
     probe_total: 200
     currency_audit:
       count: 200
@@ -122,6 +124,7 @@ datasets:
       - "mFRRMarginalPriceUpEUR"
       - "mFRRMarginalPriceDownEUR"
     probe_window: "2025-06-01..2025-06-03"
+    # Capped by probe request parameter limit=200 (not full 2-day row count).
     probe_total: 200
     currency_audit:
       count: 185
@@ -151,7 +154,9 @@ great_belt_sign_convention:
   primary_dataset: "ProductionConsumptionSettlement"
   source_column: "ExchangeGreatBelt_MWh"
   row_sign_meaning: "+ = import INTO PriceArea; - = export OUT OF PriceArea"
-  model_flow_definition: "gb_flow_mw = -DK1.ExchangeGreatBelt_MWh (+ = DK1 -> DK2 sending flow)"
+  # -DK1.ExchangeGreatBelt_MWh equals sending flow when DK1->DK2 (>0) and negative
+  # receiving flow when DK2->DK1 (<0); DK1 and DK2 magnitudes differ by ~1.2%-3.6% loss.
+  model_flow_definition: "gb_flow_mw = -DK1.ExchangeGreatBelt_MWh (+ = DK1->DK2 sending; - = DK2->DK1 negative receiving)"
   verified_window: "2025-01-10..2025-01-12"
   paired_hours_checked: 48
   verified_dk1_min_mwh: -514.9

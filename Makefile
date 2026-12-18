@@ -32,7 +32,8 @@ check-app-env:
 		"with open('requirements.txt', encoding='utf-8') as f:" \
 		"    lines = [ln.strip() for ln in f if ln.strip() and not ln.strip().startswith('#')]" \
 		"bad = [ln for ln in lines if ln.startswith('-') or not pin_re.fullmatch(ln)]" \
-		"assert not bad, f'Invalid requirement lines: {bad}'" \
+		"if bad:" \
+		"    sys.exit(f'Invalid requirement lines: {bad}')" \
 		"seen = {}" \
 		"for ln in lines:" \
 		"    m = pin_re.fullmatch(ln)" \
@@ -42,7 +43,9 @@ check-app-env:
 		"    seen[pkg] = m.group(2)" \
 		"extra = sorted(set(seen) - allowed)" \
 		"missing = sorted(allowed - set(seen))" \
-		"assert not extra, f'Disallowed packages in requirements.txt: {extra}'" \
-		"assert not missing, f'Missing required packages in requirements.txt: {missing}'" \
+		"if extra:" \
+		"    sys.exit(f'Disallowed packages in requirements.txt: {extra}')" \
+		"if missing:" \
+		"    sys.exit(f'Missing required packages in requirements.txt: {missing}')" \
 		"print('check-app-env OK:', ', '.join(f'{k}=={seen[k]}' for k in sorted(seen)))" \
 		| "$(PYTHON)" -

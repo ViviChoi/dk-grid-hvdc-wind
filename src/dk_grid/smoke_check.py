@@ -29,14 +29,6 @@ MAX_RETRY_AFTER_SECONDS: int = 360
 DATASET_NAME_RE: re.Pattern[str] = re.compile(r"[A-Za-z0-9_-]+")
 ASCII_DIGITS_RE: re.Pattern[str] = re.compile(r"[0-9]+")
 
-_CANDIDATE_DATASETS: tuple[str, ...] = (
-    "Elspotprices",
-    "DayAheadPrices",
-    "ProductionConsumptionSettlement",
-    "RegulatingBalancePowerdata",
-    "ImbalancePrice",
-)
-
 _EXCHANGE_KEYWORDS: tuple[str, ...] = (
     "transmission",
     "exchange",
@@ -59,18 +51,24 @@ def validate_eds_base_url(
     base_url: str,
     allowed_hosts: frozenset[str] = ALLOWED_EDS_HOSTS,
 ) -> str:
-    """Validate Energi Data Service base URL against strict HTTPS + host allowlist."""
+    """Validate Energi Data Service base URL against strict HTTPS + closed host allowlist."""
+    if not allowed_hosts or not set(allowed_hosts).issubset(ALLOWED_EDS_HOSTS):
+        raise ValueError(
+            f"allowed_hosts must be a non-empty subset of {sorted(ALLOWED_EDS_HOSTS)}, got {sorted(allowed_hosts)}"
+        )
     if not isinstance(base_url, str) or not base_url.strip():
         raise ValueError("EDS base_url must be a non-empty string")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in base_url):
+        raise ValueError("Control characters in base_url are disallowed")
     parsed = urlparse(base_url.strip())
     if parsed.scheme != "https":
         raise ValueError(f"Disallowed URL scheme {parsed.scheme!r}; only https is permitted")
+    if "@" in parsed.netloc or parsed.username or parsed.password:
+        raise ValueError("Embedded credentials or '@' in base_url are disallowed")
     if parsed.hostname not in allowed_hosts:
         raise ValueError(f"Disallowed host {parsed.hostname!r}; expected one of {sorted(allowed_hosts)}")
     if parsed.port not in (None, 443):
         raise ValueError(f"Disallowed port {parsed.port!r}; only 443 is permitted")
-    if parsed.username or parsed.password:
-        raise ValueError("Embedded credentials in base_url are disallowed")
     if parsed.params or parsed.query or parsed.fragment:
         raise ValueError("params, query, and fragment are disallowed in base_url")
     if parsed.path not in ("", "/"):
@@ -98,6 +96,8 @@ def parse_retry_after(
     if not raw.isascii():
         raise ValueError(f"Non-ASCII Retry-After header rejected: {raw!r}")
     if ASCII_DIGITS_RE.fullmatch(raw):
+        if len(raw) > 10:
+            raise ValueError(f"Retry-After digit header too long ({len(raw)} chars)")
         seconds = int(raw)
         if seconds > max_seconds:
             raise RuntimeError(
@@ -126,7 +126,19 @@ class PoliteEdsSession:
 
     def __init__(self, cfg: dict[str, Any]) -> None:
         eds = cfg["eds"]
-        allowed = frozenset(eds.get("allowed_hosts", list(ALLOWED_EDS_HOSTS)))
+        raw_hosts = eds.get("allowed_hosts")
+        if raw_hosts is None:
+            allowed = ALLOWED_EDS_HOSTS
+        else:
+            if not isinstance(raw_hosts, (list, tuple, set, frozenset)) or not raw_hosts:
+                raise ValueError("eds.allowed_hosts must be a non-empty collection of hostnames")
+            if not all(isinstance(h, str) and h.strip() for h in raw_hosts):
+                raise ValueError("eds.allowed_hosts entries must be non-empty strings")
+            allowed = frozenset(h.strip() for h in raw_hosts)
+            if not allowed.issubset(ALLOWED_EDS_HOSTS):
+                raise ValueError(
+                    f"eds.allowed_hosts cannot expand beyond {sorted(ALLOWED_EDS_HOSTS)}: {sorted(allowed)}"
+                )
         self.base_url = validate_eds_base_url(eds["base_url"], allowed_hosts=allowed)
         self.max_retry_after = min(int(eds["max_retry_after_seconds"]), MAX_RETRY_AFTER_SECONDS)
         self.min_interval = max(float(eds["min_interval_seconds"]), 1.1)
@@ -144,7 +156,15 @@ class PoliteEdsSession:
             time.sleep(self.min_interval - elapsed)
 
     def get_json(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any] | list[Any]:
-        if not path.startswith("/") or "://" in path or ".." in path:
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or path.startswith("//")
+            or "\\" in path
+            or "://" in path
+            or ".." in path
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in path)
+        ):
             raise ValueError(f"Unsafe EDS API path: {path!r}")
         url = f"{self.base_url}{path}"
         for attempt in range(2):
@@ -176,6 +196,65 @@ class PoliteEdsSession:
         raise RuntimeError(f"Exhausted retries for {path}")
 
 
+def _add_pp_trafo_to_pypsa(
+    net: pypsa.Network,
+    tname: str,
+    row: pd.Series,
+    bus_names: dict[int, str],
+    base_mva: float,
+    scale: float,
+    trafo_s_nom_base: float,
+) -> None:
+    """Convert one pandapower ``trafo`` row (pi-model, incl. iron/magnetizing losses) into PyPSA."""
+    hb = int(row["hv_bus"])
+    lb = int(row["lv_bus"])
+    sn_pp = float(row["sn_mva"])
+    vk_pu = float(row["vk_percent"]) / 100.0
+    vkr_pu = float(row["vkr_percent"]) / 100.0
+    x_pp_pu = math.sqrt(max(vk_pu**2 - vkr_pu**2, 0.0))
+    # PyPSA divides r, x by s_nom and multiplies g, b by s_nom (on 1 MVA internal base).
+    # Preserve exact pu impedance and shunt admittance on base_mva * scale.
+    r_pu_100 = vkr_pu * (base_mva / sn_pp) if sn_pp > 0 else 0.0
+    x_pu_100 = x_pp_pu * (base_mva / sn_pp) if sn_pp > 0 else 0.0
+    pfe_kw = float(row["pfe_kw"]) if pd.notna(row["pfe_kw"]) else 0.0
+    i0_pct = float(row["i0_percent"]) if pd.notna(row["i0_percent"]) else 0.0
+    s_nom_scaled = trafo_s_nom_base * scale
+    ratio_to_base = s_nom_scaled / (base_mva * scale)
+    if sn_pp > 0:
+        g_pp_pu = (pfe_kw / 1000.0) / sn_pp
+        i0_pu = i0_pct / 100.0
+        b_mag_sq = max(i0_pu**2 - g_pp_pu**2, 0.0)
+        g_pu = g_pp_pu * (sn_pp / base_mva) / ratio_to_base
+        b_pu = -math.sqrt(b_mag_sq) * (sn_pp / base_mva) / ratio_to_base
+    else:
+        g_pu = 0.0
+        b_pu = 0.0
+
+    tap_ratio = 1.0
+    tap_side_str = "hv"
+    if pd.notna(row.get("tap_pos")) and pd.notna(row.get("tap_step_percent")):
+        tap_neutral = float(row["tap_neutral"]) if pd.notna(row["tap_neutral"]) else 0.0
+        tap_ratio = 1.0 + (float(row["tap_pos"]) - tap_neutral) * (float(row["tap_step_percent"]) / 100.0)
+        tap_side_str = str(row.get("tap_side") or "hv")
+    shift_deg = float(row["shift_degree"]) if pd.notna(row.get("shift_degree")) else 0.0
+
+    net.add(
+        "Transformer",
+        tname,
+        bus0=bus_names[hb],
+        bus1=bus_names[lb],
+        model="pi",
+        r=r_pu_100 * ratio_to_base,
+        x=x_pu_100 * ratio_to_base,
+        g=g_pu,
+        b=b_pu,
+        s_nom=s_nom_scaled,
+        tap_ratio=tap_ratio,
+        tap_side=0 if tap_side_str == "hv" else 1,
+        phase_shift=shift_deg,
+    )
+
+
 def _add_case14_island(
     net: pypsa.Network,
     prefix: str,
@@ -184,11 +263,13 @@ def _add_case14_island(
     hv_line_s_nom_base: float,
     lv_line_s_nom_base: float,
     trafo_s_nom_base: float,
-    freq_hz: float = 50.0,
+    freq_hz: float | None = None,
 ) -> dict[str, Any]:
     """Add one scaled IEEE 14-bus AC island from ``pandapower.networks.case14()`` into ``net``."""
     base = pn.case14()
     base_mva = float(base.sn_mva)
+    # Preserve IEEE-14's native frequency (60 Hz) so charging susceptance b_pu matches pandapower identically.
+    eff_freq_hz = float(base.f_hz) if freq_hz is None else float(freq_hz)
 
     bus_names: dict[int, str] = {}
     for idx, row in base.bus.iterrows():
@@ -203,14 +284,19 @@ def _add_case14_island(
             y=float(idx // 5),
         )
 
-    omega = 2.0 * math.pi * freq_hz
+    omega = 2.0 * math.pi * eff_freq_hz
     line_names: list[str] = []
+    hv_line_names: list[str] = []
     for idx, row in base.line.iterrows():
+        if "in_service" in row and not bool(row["in_service"]):
+            continue
         fb = int(row["from_bus"])
         tb = int(row["to_bus"])
         vn_kv = float(base.bus.loc[fb, "vn_kv"])
         length = float(row["length_km"])
-        parallel = max(1, int(row["parallel"]))
+        parallel = int(row["parallel"]) if pd.notna(row.get("parallel")) else 1
+        if parallel <= 0:
+            continue
         r_ohm = float(row["r_ohm_per_km"]) * length / (parallel * scale)
         x_ohm = float(row["x_ohm_per_km"]) * length / (parallel * scale)
         b_siemens = omega * float(row["c_nf_per_km"]) * 1e-9 * length * parallel * scale
@@ -218,6 +304,8 @@ def _add_case14_island(
         s_base = hv_line_s_nom_base if vn_kv >= 100.0 else lv_line_s_nom_base
         lname = f"{prefix}_L{int(idx):02d}_{fb}_{tb}"
         line_names.append(lname)
+        if vn_kv >= 100.0:
+            hv_line_names.append(lname)
         net.add(
             "Line",
             lname,
@@ -227,63 +315,35 @@ def _add_case14_island(
             x=x_ohm,
             b=b_siemens,
             g=g_siemens,
-            s_nom=s_base * scale,
+            s_nom=s_base * scale * parallel,
         )
 
     trafo_names: list[str] = []
     for idx, row in base.trafo.iterrows():
+        if "in_service" in row and not bool(row["in_service"]):
+            continue
         hb = int(row["hv_bus"])
         lb = int(row["lv_bus"])
-        sn_pp = float(row["sn_mva"])
-        vk_pu = float(row["vk_percent"]) / 100.0
-        vkr_pu = float(row["vkr_percent"]) / 100.0
-        x_pp_pu = math.sqrt(max(vk_pu**2 - vkr_pu**2, 0.0))
-        # Convert from pandapower trafo sn_mva base to the scaled PyPSA transformer s_nom base.
-        # In PyPSA, x_pu_eff = x * (1 / s_nom) on 1 MVA internal base, so on target s_nom_scaled
-        # we preserve exact pu impedance on base_mva * scale: z_pu_100 = z_pp_pu * (base_mva / sn_pp).
-        r_pu_100 = vkr_pu * (base_mva / sn_pp)
-        x_pu_100 = x_pp_pu * (base_mva / sn_pp)
-        pfe_kw = float(row["pfe_kw"]) if pd.notna(row["pfe_kw"]) else 0.0
-        i0_pct = float(row["i0_percent"]) if pd.notna(row["i0_percent"]) else 0.0
-        s_nom_scaled = trafo_s_nom_base * scale
-        ratio_to_base = s_nom_scaled / (base_mva * scale)
-        g_pu = (pfe_kw / 1000.0) / sn_pp * (sn_pp / base_mva) * ratio_to_base if sn_pp > 0 else 0.0
-        i0_pu = i0_pct / 100.0
-        b_mag_sq = max(i0_pu**2 - ((pfe_kw / 1000.0) / sn_pp) ** 2, 0.0) if sn_pp > 0 else 0.0
-        b_pu = -math.sqrt(b_mag_sq) * (sn_pp / base_mva) * ratio_to_base
-
-        tap_ratio = 1.0
-        tap_side_str = "hv"
-        if pd.notna(row.get("tap_pos")) and pd.notna(row.get("tap_step_percent")):
-            tap_neutral = float(row["tap_neutral"]) if pd.notna(row.get("tap_neutral")) else 0.0
-            tap_ratio = 1.0 + (float(row["tap_pos"]) - tap_neutral) * (float(row["tap_step_percent"]) / 100.0)
-            tap_side_str = str(row.get("tap_side") or "hv")
-        shift_deg = float(row["shift_degree"]) if pd.notna(row.get("shift_degree")) else 0.0
-
         tname = f"{prefix}_T{int(idx):02d}_{hb}_{lb}"
         trafo_names.append(tname)
-        net.add(
-            "Transformer",
-            tname,
-            bus0=bus_names[hb],
-            bus1=bus_names[lb],
-            model="pi",
-            r=r_pu_100 * ratio_to_base,
-            x=x_pu_100 * ratio_to_base,
-            g=g_pu,
-            b=b_pu,
-            s_nom=s_nom_scaled,
-            tap_ratio=tap_ratio,
-            tap_side=0 if tap_side_str == "hv" else 1,
-            phase_shift=shift_deg,
+        _add_pp_trafo_to_pypsa(
+            net,
+            tname=tname,
+            row=row,
+            bus_names=bus_names,
+            base_mva=base_mva,
+            scale=scale,
+            trafo_s_nom_base=trafo_s_nom_base,
         )
 
     for idx, row in base.shunt.iterrows():
+        if "in_service" in row and not bool(row["in_service"]):
+            continue
         sbus = int(row["bus"])
         vn_kv = float(base.bus.loc[sbus, "vn_kv"])
         step = float(row["step"])
         # In pandapower shunt: q_mvar < 0 means capacitive injection (b > 0 in PyPSA).
-        # PyPSA stores ShuntImpedance g, b in Siemens (1 MVA internal base => b_pu = b * vn_kv^2).
+        # g, b = MVAr * scale / vn_kv^2, yielding Siemens on PyPSA's 1 MVA internal base.
         v_sq = vn_kv**2
         net.add(
             "ShuntImpedance",
@@ -294,16 +354,19 @@ def _add_case14_island(
         )
 
     for idx, row in base.load.iterrows():
+        if "in_service" in row and not bool(row["in_service"]):
+            continue
         lbus = int(row["bus"])
+        scaling = float(row["scaling"]) if pd.notna(row.get("scaling")) else 1.0
         net.add(
             "Load",
             f"{prefix}_LD{int(idx):02d}",
             bus=bus_names[lbus],
-            p_set=float(row["p_mw"]) * scale,
-            q_set=float(row["q_mvar"]) * scale,
+            p_set=float(row["p_mw"]) * scaling * scale,
+            q_set=float(row["q_mvar"]) * scaling * scale,
         )
 
-    # Slack generator (from ext_grid)
+    # Slack generator (from ext_grid; p_min_pu=0.0 matches case14 ext_grid.min_p_mw and avoids phantom negative cost).
     eg = base.ext_grid.iloc[0]
     eg_bus = int(eg["bus"])
     assert eg_bus == slack_bus_idx, f"Expected slack at bus {slack_bus_idx}, got {eg_bus}"
@@ -314,7 +377,7 @@ def _add_case14_island(
         bus=bus_names[eg_bus],
         control="Slack",
         p_nom=max(float(eg["max_p_mw"]), 350.0) * scale,
-        p_min_pu=-0.5,
+        p_min_pu=0.0,
         p_max_pu=1.0,
         marginal_cost=120.0 if prefix == "DK2" else 90.0,
         carrier="thermal",
@@ -323,13 +386,16 @@ def _add_case14_island(
 
     # PV thermal/peaking generators (from case14 gen table)
     for idx, row in base.gen.iterrows():
+        if "in_service" in row and not bool(row["in_service"]):
+            continue
         gbus = int(row["bus"])
+        scaling = float(row["scaling"]) if pd.notna(row.get("scaling")) else 1.0
         net.add(
             "Generator",
             f"{prefix}_G_PV{int(idx)}",
             bus=bus_names[gbus],
             control="PV",
-            p_nom=max(float(row["max_p_mw"]), 100.0) * scale,
+            p_nom=max(float(row["max_p_mw"]) * scaling, 100.0) * scale,
             p_min_pu=0.0,
             p_max_pu=1.0,
             marginal_cost=(105.0 if prefix == "DK2" else 75.0) + float(idx) * 2.0,
@@ -341,13 +407,15 @@ def _add_case14_island(
         "prefix": prefix,
         "buses": bus_names,
         "lines": line_names,
+        "hv_lines": hv_line_names,
         "trafos": trafo_names,
         "slack_gen": slack_name,
+        "f_hz_used": eff_freq_hz,
     }
 
 
-def verify_case14_ac_parity(tol_v_pu: float = 5e-4, tol_p_mw: float = 0.05) -> dict[str, float]:
-    """Verify our case14->PyPSA mapper matches ``pandapower.runpp`` at scale=1.0."""
+def verify_case14_ac_parity(tol_v_pu: float = 1e-6, tol_p_mw: float = 1e-4) -> dict[str, float]:
+    """Verify our case14->PyPSA mapper matches ``pandapower.runpp`` at scale=1.0 to solver precision."""
     pp_net = pn.case14()
     with warnings.catch_warnings():
         # pandapower 3.5.6's built-in case14() omits tap_dependency_table column internally.
@@ -388,10 +456,10 @@ def verify_case14_ac_parity(tol_v_pu: float = 5e-4, tol_p_mw: float = 0.05) -> d
 
     if max_dv > tol_v_pu or max_dp > tol_p_mw:
         raise RuntimeError(
-            f"Case14 parity failed: max_dv={max_dv:.6f} p.u. (tol {tol_v_pu}), "
-            f"max_dp={max_dp:.4f} MW (tol {tol_p_mw})"
+            f"Case14 parity failed: max_dv={max_dv:.6e} p.u. (tol {tol_v_pu}), "
+            f"max_dp={max_dp:.6e} MW (tol {tol_p_mw})"
         )
-    return {"max_dv_pu": max_dv, "max_dp_mw": max_dp}
+    return {"max_dv_pu": max_dv, "max_dp_mw": max_dp, "f_hz_used": info["f_hz_used"]}
 
 
 def build_smoke_dual_island_network(cfg: dict[str, Any] | None = None) -> tuple[pypsa.Network, dict[str, Any]]:
@@ -413,7 +481,6 @@ def build_smoke_dual_island_network(cfg: dict[str, Any] | None = None) -> tuple[
         hv_line_s_nom_base=float(net_cfg["hv_line_s_nom_base_mva"]),
         lv_line_s_nom_base=float(net_cfg["lv_line_s_nom_base_mva"]),
         trafo_s_nom_base=float(net_cfg["trafo_s_nom_base_mva"]),
-        freq_hz=float(net_cfg["frequency_hz"]),
     )
     dk2_info = _add_case14_island(
         n,
@@ -423,10 +490,9 @@ def build_smoke_dual_island_network(cfg: dict[str, Any] | None = None) -> tuple[
         hv_line_s_nom_base=float(net_cfg["hv_line_s_nom_base_mva"]),
         lv_line_s_nom_base=float(net_cfg["lv_line_s_nom_base_mva"]),
         trafo_s_nom_base=float(net_cfg["trafo_s_nom_base_mva"]),
-        freq_hz=float(net_cfg["frequency_hz"]),
     )
 
-    # Add wind generators on DK1 (excess wind pushing export to DK2) and moderate wind on DK2.
+    # Add wind generators on DK1 (excess at t0/t1 -> DK1->DK2) and DK2 (excess at t2 -> DK2->DK1).
     n.add(
         "Generator",
         "DK1_WIND_WEST",
@@ -434,7 +500,7 @@ def build_smoke_dual_island_network(cfg: dict[str, Any] | None = None) -> tuple[
         carrier="wind",
         control="PQ",
         p_nom=1600.0,
-        p_max_pu=pd.Series([0.95, 0.90, 0.55], index=snapshots),
+        p_max_pu=pd.Series([0.95, 0.90, 0.15], index=snapshots),
         marginal_cost=-5.0,
     )
     n.add(
@@ -444,7 +510,7 @@ def build_smoke_dual_island_network(cfg: dict[str, Any] | None = None) -> tuple[
         carrier="wind",
         control="PQ",
         p_nom=1200.0,
-        p_max_pu=pd.Series([0.90, 0.85, 0.45], index=snapshots),
+        p_max_pu=pd.Series([0.90, 0.85, 0.15], index=snapshots),
         marginal_cost=-5.0,
     )
     n.add(
@@ -453,8 +519,8 @@ def build_smoke_dual_island_network(cfg: dict[str, Any] | None = None) -> tuple[
         bus="DK2_b3",
         carrier="wind",
         control="PQ",
-        p_nom=900.0,
-        p_max_pu=pd.Series([0.20, 0.25, 0.95], index=snapshots),
+        p_nom=2000.0,
+        p_max_pu=pd.Series([0.15, 0.18, 0.95], index=snapshots),
         marginal_cost=-5.0,
     )
 
@@ -505,6 +571,7 @@ def build_smoke_dual_island_network(cfg: dict[str, Any] | None = None) -> tuple[
     )
 
     n.determine_network_topology()
+    outage_lines = [dk1_info["hv_lines"][2], dk1_info["hv_lines"][3], dk2_info["hv_lines"][2]]
     meta = {
         "dk1": dk1_info,
         "dk2": dk2_info,
@@ -512,7 +579,7 @@ def build_smoke_dual_island_network(cfg: dict[str, Any] | None = None) -> tuple[
         "reverse_link": rev,
         "p_nom_mw": p_nom,
         "efficiency": eff,
-        "outage_lines": [dk1_info["lines"][2], dk1_info["lines"][3], dk2_info["lines"][2]],
+        "outage_lines": outage_lines,
     }
     return n, meta
 
@@ -567,7 +634,12 @@ def run_pypsa_dual_island_smoke(cfg: dict[str, Any] | None = None) -> dict[str, 
     if float(np.max(np.abs(net_hvdc))) > p_nom + 1e-4:
         raise RuntimeError(f"Net HVDC exceeds ±{p_nom} MW: {net_hvdc.tolist()}")
 
-    # Check exact lossy efficiency ratio whenever flowing > 1 MW.
+    # Guard against paid-sink negative generator dispatch in LP solution.
+    min_gen_p_mw = float(n.generators_t.p.min().min())
+    if min_gen_p_mw < -1e-6:
+        raise RuntimeError(f"Negative generator dispatch detected in SCLOPF: {min_gen_p_mw:.6f} MW")
+
+    # Check exact lossy efficiency ratio whenever flowing > 1 MW, and confirm BOTH directions exercised.
     eff = meta["efficiency"]
     max_eff_err = 0.0
     for p_send, p_recv in [(p12, p12_recv), (p21, p21_recv)]:
@@ -577,8 +649,10 @@ def run_pypsa_dual_island_smoke(cfg: dict[str, Any] | None = None) -> dict[str, 
             max_eff_err = max(max_eff_err, float(np.max(ratio_err)))
     if max_eff_err >= 1e-4:
         raise RuntimeError(f"HVDC lossy efficiency mismatch: max_err={max_eff_err:.6e}")
-    if float(np.max(np.abs(net_hvdc))) < 10.0:
-        raise RuntimeError(f"Smoke network did not actively transfer power across HVDC: {net_hvdc.tolist()}")
+    if float(np.max(p12)) <= 10.0 or float(np.max(p21)) <= 10.0:
+        raise RuntimeError(
+            f"Smoke network must exercise BOTH HVDC directions >10 MW: p12={p12.tolist()}, p21={p21.tolist()}"
+        )
 
     # Fix optimal active dispatch and link flows for Dual-Slack AC PF audit.
     n.generators_t.p_set = n.generators_t.p.copy()
@@ -608,6 +682,8 @@ def run_pypsa_dual_island_smoke(cfg: dict[str, Any] | None = None) -> dict[str, 
         "num_sub_networks": n_sub,
         "slack_counts": slack_counts,
         "sclopf_status": [status, condition],
+        "outage_lines": meta["outage_lines"],
+        "min_gen_p_mw": min_gen_p_mw,
         "snapshots": [str(ts) for ts in n.snapshots],
         "gb_p12_mw": [round(float(x), 3) for x in p12],
         "gb_p21_mw": [round(float(x), 3) for x in p21],
@@ -703,7 +779,6 @@ def probe_eds_live(
         if any(kw in haystack for kw in _EXCHANGE_KEYWORDS):
             exchange_candidates.append(_summarize_meta_entry(raw))
 
-    candidate_names: list[str] = list(_CANDIDATE_DATASETS)
     # Include likely Great Belt exchange datasets discovered dynamically from /meta/dataset.
     likely_exchange: list[str] = []
     for cand in exchange_candidates:
