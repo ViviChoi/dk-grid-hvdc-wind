@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from dk_grid import config as _config
-from dk_grid.data.eds_client import EDSClient
+from dk_grid.data.eds_client import EDSClient, atomic_write_parquet
 
 TZ_DK = "Europe/Copenhagen"
 FETCH_START = "2024-12-31"
@@ -22,6 +20,7 @@ PRICE_AREAS: tuple[str, ...] = ("DK1", "DK2")
 DA_CUTOVER_DK = pd.Timestamp("2025-10-01 00:00:00")
 DST_SPRING_FORWARD_HOUR = pd.Timestamp("2025-03-30 02:00:00")
 DST_FALL_BACK_HOUR = pd.Timestamp("2025-10-26 02:00:00")
+MAX_INTERP_GAP_HOURS = 2
 
 
 def build_2025_spine(year: int = 2025) -> pd.DatetimeIndex:
@@ -152,18 +151,60 @@ def _aggregate_price_table(
     return agg, audit
 
 
+def _max_contiguous_true_run(mask: np.ndarray) -> int:
+    max_run = 0
+    cur = 0
+    for flag in mask:
+        if flag:
+            cur += 1
+            if cur > max_run:
+                max_run = cur
+        else:
+            cur = 0
+    return max_run
+
+
 def _reindex_and_interpolate_area(
     series: pd.Series,
     spine: pd.DatetimeIndex,
     label: str,
+    max_gap_hours: int = MAX_INTERP_GAP_HOURS,
 ) -> tuple[pd.Series, list[pd.Timestamp]]:
     reindexed = series.reindex(spine).astype(float)
-    missing_ts = list(reindexed.index[reindexed.isna()])
+    is_na = reindexed.isna().to_numpy()
+    missing_ts = list(reindexed.index[is_na])
     if missing_ts:
-        reindexed = reindexed.interpolate(method="linear", limit_area="inside").bfill().ffill()
+        if is_na[0] or is_na[-1]:
+            raise ValueError(
+                f"Boundary NaN detected in {label} ({missing_ts[0]}..{missing_ts[-1]}); "
+                "refusing silent bfill/ffill"
+            )
+        max_run = _max_contiguous_true_run(is_na)
+        if max_run > max_gap_hours:
+            raise ValueError(
+                f"Contiguous missing run of {max_run}h in {label} exceeds max_interp_gap_hours={max_gap_hours}"
+            )
+        reindexed = reindexed.interpolate(method="linear", limit_area="inside")
     if reindexed.isna().any():
         raise ValueError(f"Unfillable NaNs remain in {label}")
     return reindexed, missing_ts
+
+
+def merge_dst_flags(
+    spine: pd.DatetimeIndex,
+    dst_avg_hours: set[str],
+    missing_hours_all: set[str],
+) -> np.ndarray:
+    """Assign unified ``dst_flag`` across all zones and tables (``dst_avg`` > ``dst_interp`` > ``gap_interp``)."""
+    spring_str = DST_SPRING_FORWARD_HOUR.strftime("%Y-%m-%d %H:%M")
+    ts_strs = spine.strftime("%Y-%m-%d %H:%M")
+    flags = np.full(len(spine), "ok", dtype=object)
+    for idx, ts_str in enumerate(ts_strs):
+        if ts_str in dst_avg_hours:
+            flags[idx] = "dst_avg"
+        elif ts_str in missing_hours_all:
+            flags[idx] = "dst_interp" if ts_str == spring_str else "gap_interp"
+    return flags
 
 
 def stitch_day_ahead_hourly(
@@ -195,7 +236,7 @@ def stitch_day_ahead_hourly(
     out = pd.DataFrame({"timestamp_dk": target_spine})
     dst_avg_set: set[pd.Timestamp] = set()
     missing_map: dict[str, list[str]] = {}
-    src_series_dk1: pd.Series | None = None
+    src_by_area: dict[str, pd.Series] = {}
 
     for area in PRICE_AREAS:
         sub = combined.loc[combined["PriceArea"] == area].set_index("timestamp_dk")
@@ -205,24 +246,20 @@ def stitch_day_ahead_hourly(
         vals, missing_ts = _reindex_and_interpolate_area(sub["price_mean"], target_spine, f"{area}_da_price")
         out[f"{area.lower()}_price_da_eur_mwh"] = vals.to_numpy(dtype=float)
         missing_map[area] = [ts.strftime("%Y-%m-%d %H:%M") for ts in missing_ts]
-        if area == "DK1":
-            src_series_dk1 = sub["da_source"].reindex(target_spine)
+        src_by_area[area] = sub["da_source"].reindex(target_spine)
 
-    da_source = src_series_dk1.copy() if src_series_dk1 is not None else pd.Series("Elspotprices", index=target_spine)
-    # Assign interpolated spring-forward source based on cutover timestamp.
-    default_src = np.where(target_spine < cutover_dk, "Elspotprices", "DayAheadPrices")
-    da_source = da_source.where(da_source.notna(), default_src)
-    out["da_source"] = da_source.to_numpy(dtype=object)
+    default_src = pd.Series(
+        np.where(target_spine < cutover_dk, "Elspotprices", "DayAheadPrices"),
+        index=target_spine,
+        dtype=object,
+    )
+    s1 = src_by_area["DK1"].where(src_by_area["DK1"].notna(), default_src)
+    s2 = src_by_area["DK2"].where(src_by_area["DK2"].notna(), default_src)
+    out["da_source"] = np.where(s1 == s2, s1, s1.astype(str) + "|" + s2.astype(str))
 
-    dst_flag = np.full(len(target_spine), "ok", dtype=object)
-    for idx, ts in enumerate(target_spine):
-        if ts in dst_avg_set:
-            dst_flag[idx] = "dst_avg"
-        elif ts == DST_SPRING_FORWARD_HOUR and ts.strftime("%Y-%m-%d %H:%M") in set(missing_map["DK1"]):
-            dst_flag[idx] = "dst_interp"
-        elif ts.strftime("%Y-%m-%d %H:%M") in set(missing_map["DK1"]) | set(missing_map["DK2"]):
-            dst_flag[idx] = "gap_interp"
-    out["dst_flag"] = dst_flag
+    dst_avg_strs = {ts.strftime("%Y-%m-%d %H:%M") for ts in dst_avg_set}
+    missing_all_strs = set(missing_map["DK1"]) | set(missing_map["DK2"])
+    out["dst_flag"] = merge_dst_flags(target_spine, dst_avg_strs, missing_all_strs)
 
     meta = {
         "cutover_dk": cutover_dk.strftime("%Y-%m-%d %H:%M"),
@@ -290,7 +327,7 @@ def stitch_imbalance_hourly(
     out = pd.DataFrame({"timestamp_dk": target_spine})
     dst_avg_set: set[pd.Timestamp] = set()
     missing_map: dict[str, list[str]] = {}
-    src_dk1: pd.Series | None = None
+    src_by_area: dict[str, pd.Series] = {}
 
     for area in PRICE_AREAS:
         sub = merged.loc[merged["PriceArea"] == area].set_index("timestamp_dk")
@@ -300,14 +337,12 @@ def stitch_imbalance_hourly(
         )
         out[f"{area.lower()}_imbalance_eur_mwh"] = vals.to_numpy(dtype=float)
         missing_map[area] = [ts.strftime("%Y-%m-%d %H:%M") for ts in missing_ts]
-        if area == "DK1":
-            src_dk1 = sub["imbalance_source"].reindex(target_spine)
+        src_by_area[area] = sub["imbalance_source"].reindex(target_spine)
 
-    out["imbalance_source"] = (
-        src_dk1.fillna("interpolated").to_numpy(dtype=object)
-        if src_dk1 is not None
-        else np.full(len(target_spine), "interpolated", dtype=object)
-    )
+    s1 = src_by_area["DK1"].fillna("interpolated")
+    s2 = src_by_area["DK2"].fillna("interpolated")
+    out["imbalance_source"] = np.where(s1 == s2, s1, s1.astype(str) + "|" + s2.astype(str))
+    source_area_mismatch_hours = int((s1 != s2).sum())
 
     meta = {
         "pre_currency_audit": pre_audit,
@@ -324,6 +359,7 @@ def stitch_imbalance_hourly(
         ],
         "dst_avg_hours": sorted(ts.strftime("%Y-%m-%d %H:%M") for ts in dst_avg_set),
         "missing_interpolated": missing_map,
+        "source_area_mismatch_hours": source_area_mismatch_hours,
     }
     return out, meta
 
@@ -377,6 +413,7 @@ def clean_production_consumption_hourly(
 
     out = pd.DataFrame({"timestamp_dk": spine})
     missing_map: dict[str, dict[str, int]] = {}
+    missing_ts_union: set[str] = set()
     dst_avg_set: set[pd.Timestamp] = set()
 
     for area in PRICE_AREAS:
@@ -388,6 +425,7 @@ def clean_production_consumption_hourly(
             vals, m_ts = _reindex_and_interpolate_area(sub[col], spine, f"{ap}_{col}")
             out[f"{ap}_{col}"] = vals.to_numpy(dtype=float)
             area_missing[col] = len(m_ts)
+            missing_ts_union.update(ts.strftime("%Y-%m-%d %H:%M") for ts in m_ts)
         # Recompute wind_mw & penetration cleanly from components so offshore + onshore == wind exactly.
         out[f"{ap}_wind_mw"] = out[f"{ap}_offshore_wind_mw"] + out[f"{ap}_onshore_wind_mw"]
         if (out[f"{ap}_load_mw"] <= 0).any():
@@ -397,6 +435,7 @@ def clean_production_consumption_hourly(
         gb_vals, gb_miss = _reindex_and_interpolate_area(sub["gb_exchange_mwh"], spine, f"gb_{ap}_exchange_mwh")
         out[f"gb_{ap}_exchange_mwh"] = gb_vals.to_numpy(dtype=float)
         area_missing["gb_exchange_mwh"] = len(gb_miss)
+        missing_ts_union.update(ts.strftime("%Y-%m-%d %H:%M") for ts in gb_miss)
         missing_map[area] = area_missing
 
     # Model convention locked in eds_schema_verified.yaml: + = DK1 -> DK2 sending flow.
@@ -407,6 +446,7 @@ def clean_production_consumption_hourly(
         "raw_rows_dk1_dk2": int(len(work)),
         "raw_null_counts": raw_null_counts,
         "missing_interpolated_counts": missing_map,
+        "missing_interpolated_hours": sorted(missing_ts_union),
         "dst_avg_hours": sorted(ts.strftime("%Y-%m-%d %H:%M") for ts in dst_avg_set),
     }
     return out, meta
@@ -492,7 +532,7 @@ def audit_great_belt(df: pd.DataFrame, max_abs_mw: float = 650.0) -> dict[str, A
         "gb_abs_flow_p95_mw": round(float(np.percentile(abs_flow, 95)), 2),
         "gb_mean_utilization_pct": round(100.0 * float(np.mean(abs_flow)) / 600.0, 2),
         "gb_hours_ge_450mw": int(np.sum(abs_flow >= 450.0)),
-        "gb_hours_gt_600mw_sending": int(np.sum(abs_flow > 600.0)),
+        "gb_hours_gt_600mw_sending": int(np.sum(np.maximum(np.abs(dk1_ex), np.abs(dk2_ex)) > 600.0)),
         "gb_hours_dk1_to_dk2": int(np.sum(gb_flow > 1.0)),
         "gb_hours_dk2_to_dk1": int(np.sum(gb_flow < -1.0)),
         "anti_sign_checked_hours": n_active_sign,
@@ -725,34 +765,10 @@ def _compact_round_panel(df: pd.DataFrame) -> pd.DataFrame:
     out["dk2_wind_mw"] = (out["dk2_offshore_wind_mw"] + out["dk2_onshore_wind_mw"]).round(2)
     out["dk1_wind_penetration_pct"] = (100.0 * out["dk1_wind_mw"] / out["dk1_load_mw"]).round(2)
     out["dk2_wind_penetration_pct"] = (100.0 * out["dk2_wind_mw"] / out["dk2_load_mw"]).round(2)
-    out["gb_flow_mw"] = (-out["gb_dk1_exchange_mwh"]).round(2)
+    gb_flow_rounded = (-out["gb_dk1_exchange_mwh"]).round(2)
+    out["gb_flow_mw"] = np.where(gb_flow_rounded == 0.0, 0.0, gb_flow_rounded)
     out["gb_implied_loss_mw"] = (out["gb_dk1_exchange_mwh"] + out["gb_dk2_exchange_mwh"]).abs().round(2)
     return out
-
-
-def _atomic_write_processed_parquet(df: pd.DataFrame, target: Path, processed_dir: Path) -> int:
-    processed_dir.mkdir(parents=True, exist_ok=True)
-    if target.is_symlink():
-        raise ValueError(f"Refusing to overwrite symlink output: {target.name}")
-    resolved = target.resolve()
-    if not resolved.is_relative_to(processed_dir):
-        raise ValueError(f"Output path escapes processed_dir: {target.name}")
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            dir=processed_dir,
-            prefix=f".{target.stem}_",
-            suffix=".parquet.tmp",
-            delete=False,
-        ) as tmp_fh:
-            tmp_path = Path(tmp_fh.name)
-        df.to_parquet(tmp_path, index=False, compression="zstd")
-        os.replace(tmp_path, resolved)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-    return int(resolved.stat().st_size)
 
 
 def summarize_full_year(df: pd.DataFrame) -> dict[str, Any]:
@@ -864,6 +880,21 @@ def run_pipeline(
         how="inner",
     ).merge(pcs_df, on="timestamp_dk", how="inner")
 
+    # Merge dst_flag uniformly across BOTH zones (DK1, DK2) and ALL 3 tables (DA, Imbalance, PCS).
+    dst_avg_all = (
+        set(da_meta["dst_avg_hours"])
+        | set(imb_meta["dst_avg_hours"])
+        | set(pcs_meta["dst_avg_hours"])
+    )
+    missing_all = (
+        set(da_meta["missing_interpolated"]["DK1"])
+        | set(da_meta["missing_interpolated"]["DK2"])
+        | set(imb_meta["missing_interpolated"]["DK1"])
+        | set(imb_meta["missing_interpolated"]["DK2"])
+        | set(pcs_meta["missing_interpolated_hours"])
+    )
+    year_df["dst_flag"] = merge_dst_flags(spine, dst_avg_all, missing_all)
+
     year_df.insert(1, "date", year_df["timestamp_dk"].dt.strftime("%Y-%m-%d"))
     year_df.insert(2, "month", year_df["timestamp_dk"].dt.month.astype(np.int64))
     year_df.insert(3, "day_of_week", year_df["timestamp_dk"].dt.day_name())
@@ -918,8 +949,8 @@ def run_pipeline(
 
     year_path = safe_proc_dir / "dk_year_2025_hourly.parquet"
     storm_path = safe_proc_dir / "dk_storm_week_2025.parquet"
-    year_bytes = _atomic_write_processed_parquet(year_df, year_path, safe_proc_dir)
-    storm_bytes = _atomic_write_processed_parquet(storm_df, storm_path, safe_proc_dir)
+    year_bytes = atomic_write_parquet(year_df, year_path, allowed_dir=safe_proc_dir, compression="zstd")
+    storm_bytes = atomic_write_parquet(storm_df, storm_path, allowed_dir=safe_proc_dir, compression="zstd")
 
     return {
         "client": client_stats,

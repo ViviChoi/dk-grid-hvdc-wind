@@ -165,6 +165,51 @@ def _canonical_records_df(records: list[dict[str, Any]]) -> pd.DataFrame:
     return df
 
 
+def atomic_write_parquet(
+    df: pd.DataFrame,
+    target: Path,
+    allowed_dir: Path,
+    compression: str = "snappy",
+) -> int:
+    """Atomically write a Parquet file strictly inside ``allowed_dir`` and ``REPO_ROOT``."""
+    safe_dir = _config.resolve_within_repo(allowed_dir)
+    safe_dir.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink():
+        raise ValueError(f"Refusing to overwrite symlink parquet target: {target.name}")
+    resolved = target.resolve()
+    if not resolved.is_relative_to(safe_dir):
+        raise ValueError(f"Refusing atomic write outside {safe_dir.name}: {target.name}")
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=safe_dir,
+            prefix=f".{target.stem}_",
+            suffix=".parquet.tmp",
+            delete=False,
+        ) as tmp_fh:
+            tmp_path = Path(tmp_fh.name)
+        df.to_parquet(tmp_path, index=False, compression=compression)
+        os.replace(tmp_path, resolved)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+    return int(resolved.stat().st_size)
+
+
+def _validate_columns(columns: list[str] | None) -> list[str] | None:
+    if columns is None:
+        return None
+    if not isinstance(columns, (list, tuple)):
+        raise ValueError(f"columns must be a list/tuple of names or None, got {type(columns).__name__}")
+    validated: list[str] = []
+    for col in columns:
+        if not isinstance(col, str) or not COLUMN_NAME_RE.fullmatch(col):
+            raise ValueError(f"Invalid column name: {col!r}")
+        validated.append(col)
+    return validated
+
+
 class EDSClient:
     """Hardened bulk-fetch Energi Data Service client with atomic Parquet caching."""
 
@@ -239,16 +284,30 @@ class EDSClient:
         start: str,
         end: str,
         filter_dict: dict[str, Any] | None = None,
+        columns: list[str] | None = None,
     ) -> Path:
         safe_name = validate_dataset_name(dataset_name)
         safe_start = _validate_iso_date(start, "start")
         safe_end = _validate_iso_date(end, "end")
         if safe_end < safe_start:
             raise ValueError(f"end date {safe_end} precedes start date {safe_start}")
-        if filter_dict is not None:
-            if not isinstance(filter_dict, dict):
-                raise ValueError(f"filter_dict must be a dict or None, got {type(filter_dict).__name__}")
-            filter_json = json.dumps(filter_dict, sort_keys=True, separators=(",", ":"))
+        if filter_dict is not None and not isinstance(filter_dict, dict):
+            raise ValueError(f"filter_dict must be a dict or None, got {type(filter_dict).__name__}")
+        validated_cols = _validate_columns(columns)
+        norm_cols = sorted(set(validated_cols)) if validated_cols else None
+
+        # Keep legacy filter-only hash when columns is None/empty so existing raw caches stay warm.
+        if norm_cols is not None:
+            key_payload = json.dumps(
+                {"columns": norm_cols, "filter": filter_dict},
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+            key_hash8 = hashlib.sha256(key_payload.encode("utf-8")).hexdigest()[:8]
+            filename = f"{safe_name}_{safe_start}_{safe_end}_{key_hash8}.parquet"
+        elif filter_dict is not None:
+            filter_json = json.dumps(filter_dict, sort_keys=True, separators=(",", ":"), allow_nan=False)
             filter_hash8 = hashlib.sha256(filter_json.encode("utf-8")).hexdigest()[:8]
             filename = f"{safe_name}_{safe_start}_{safe_end}_{filter_hash8}.parquet"
         else:
@@ -295,27 +354,7 @@ class EDSClient:
         raise RuntimeError(f"Exhausted retries for {safe_path}")
 
     def _atomic_write_parquet(self, df: pd.DataFrame, target: Path) -> None:
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        if target.is_symlink():
-            raise ValueError(f"Refusing to overwrite symlink cache file: {target.name}")
-        resolved = target.resolve()
-        if not resolved.is_relative_to(self.cache_dir):
-            raise ValueError(f"Refusing atomic write outside cache_dir: {target.name}")
-        tmp_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                dir=self.cache_dir,
-                prefix=f".{target.stem}_",
-                suffix=".parquet.tmp",
-                delete=False,
-            ) as tmp_fh:
-                tmp_path = Path(tmp_fh.name)
-            df.to_parquet(tmp_path, index=False, compression="snappy")
-            os.replace(tmp_path, resolved)
-            tmp_path = None
-        finally:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
+        atomic_write_parquet(df, target, allowed_dir=self.cache_dir, compression="snappy")
 
     def fetch_dataset(
         self,
@@ -331,7 +370,10 @@ class EDSClient:
         safe_name = validate_dataset_name(dataset_name)
         safe_start = _validate_iso_date(start, "start")
         safe_end = _validate_iso_date(end, "end")
-        cache_path = self._cache_path(safe_name, safe_start, safe_end, filter_dict=filter_dict)
+        validated_cols = _validate_columns(columns)
+        cache_path = self._cache_path(
+            safe_name, safe_start, safe_end, filter_dict=filter_dict, columns=validated_cols
+        )
 
         if use_cache and not refresh and cache_path.exists():
             self.cache_hits += 1
@@ -339,12 +381,11 @@ class EDSClient:
 
         params: dict[str, Any] = {"start": safe_start, "end": safe_end, "limit": 0}
         if filter_dict is not None:
-            params["filter"] = json.dumps(filter_dict, sort_keys=True, separators=(",", ":"))
-        if columns is not None:
-            for col in columns:
-                if not isinstance(col, str) or not COLUMN_NAME_RE.fullmatch(col):
-                    raise ValueError(f"Invalid column name: {col!r}")
-            params["columns"] = ",".join(columns)
+            params["filter"] = json.dumps(
+                filter_dict, sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
+        if validated_cols:
+            params["columns"] = ",".join(validated_cols)
 
         payload = self._get_json_page(f"/dataset/{safe_name}", params=params)
         records = payload.get("records")

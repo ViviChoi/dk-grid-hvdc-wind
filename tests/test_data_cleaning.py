@@ -15,8 +15,10 @@ import pytest
 from dk_grid import config as config_mod
 from dk_grid.config import REPO_ROOT, load_config
 from dk_grid.data.cleaning import (
+    _reindex_and_interpolate_area,
     audit_and_select_eur,
     audit_great_belt,
+    merge_dst_flags,
     select_storm_week,
     stitch_day_ahead_hourly,
     stitch_imbalance_hourly,
@@ -229,6 +231,65 @@ def test_eds_client_atomic_cache_hit_and_filter_hash_isolation(
     assert len(list(raw_dir.glob("Elspotprices_2025-01-01_2025-01-02_*.parquet"))) == 2
     assert list(raw_dir.glob("*.tmp")) == []
 
+    # Different columns subset -> distinct cache files (never collide with columns=None or each other)
+    p_none = warm_client._cache_path("Elspotprices", "2025-01-01", "2025-01-02", filter_dict={"PriceArea": ["DK1"]})
+    p_cols_a = warm_client._cache_path(
+        "Elspotprices", "2025-01-01", "2025-01-02",
+        filter_dict={"PriceArea": ["DK1"]}, columns=["HourUTC", "PriceArea"],
+    )
+    p_cols_a_reordered = warm_client._cache_path(
+        "Elspotprices", "2025-01-01", "2025-01-02",
+        filter_dict={"PriceArea": ["DK1"]}, columns=["PriceArea", "HourUTC"],
+    )
+    p_cols_b = warm_client._cache_path(
+        "Elspotprices", "2025-01-01", "2025-01-02",
+        filter_dict={"PriceArea": ["DK1"]}, columns=["HourUTC", "PriceArea", "SpotPriceEUR"],
+    )
+    assert p_none != p_cols_a
+    assert p_cols_a == p_cols_a_reordered
+    assert p_cols_a != p_cols_b
+    with pytest.raises(ValueError):
+        warm_client._cache_path(
+            "Elspotprices", "2025-01-01", "2025-01-02", filter_dict={"bad": float("nan")}
+        )
+
+    # Atomic write cleans up temporary file on failure
+    fail_target = raw_dir / "FailDataset_2025-01-01_2025-01-02.parquet"
+    with patch.object(pd.DataFrame, "to_parquet", side_effect=OSError("disk full")):
+        with pytest.raises(OSError, match="disk full"):
+            warm_client._atomic_write_parquet(df1, fail_target)
+    assert not fail_target.exists()
+    assert list(raw_dir.glob("*.tmp")) == []
+
+
+def test_eds_client_retry_429_then_200(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = load_config()
+    raw_dir = _setup_tmp_repo(tmp_path, monkeypatch)
+    client = EDSClient(cfg, cache_dir=raw_dir)
+    sleeps: list[float] = []
+    ok_payload = {
+        "total": 1,
+        "records": [{"HourUTC": "2025-01-01T00:00:00", "PriceArea": "DK1", "SpotPriceEUR": 42.0}],
+    }
+    with (
+        patch.object(
+            client.session,
+            "get",
+            side_effect=[
+                _mock_resp(429, headers={"Retry-After": "4"}),
+                _mock_resp(200, json_payload=ok_payload),
+            ],
+        ) as mock_get,
+        patch("dk_grid.data.eds_client.time.sleep", side_effect=sleeps.append),
+    ):
+        df = client.fetch_dataset("Elspotprices", "2025-01-01", "2025-01-02", use_cache=False)
+    assert mock_get.call_count == 2
+    assert client.http_calls == 2
+    assert 4 in sleeps
+    assert df["SpotPriceEUR"].tolist() == [42.0]
+
 
 def test_eds_client_pagination_dedup_and_bounds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -255,10 +316,16 @@ def test_eds_client_pagination_dedup_and_bounds(
         with pytest.raises(RuntimeError, match="MAX_PAGES"):
             paged_client.fetch_dataset("Elspotprices", "2025-01-01", "2025-01-02", use_cache=False)
 
-    # Clean pagination deduplicates and sorts by (HourUTC, PriceArea)
+    # Clean pagination deduplicates (keep="last") and sorts by (HourUTC, PriceArea)
     ok_client = EDSClient(cfg, cache_dir=raw_dir, max_records=100, max_pages=5)
-    ok_p1 = {"total": 2, "records": [{"HourUTC": "2025-01-01T01:00:00", "PriceArea": "DK1", "v": 2}]}
-    ok_p2 = {"total": 2, "records": [{"HourUTC": "2025-01-01T00:00:00", "PriceArea": "DK1", "v": 1}]}
+    ok_p1 = {
+        "total": 3,
+        "records": [
+            {"HourUTC": "2025-01-01T01:00:00", "PriceArea": "DK1", "v": 2},
+            {"HourUTC": "2025-01-01T00:00:00", "PriceArea": "DK1", "v": 1},
+        ],
+    }
+    ok_p2 = {"total": 3, "records": [{"HourUTC": "2025-01-01T00:00:00", "PriceArea": "DK1", "v": 99}]}
     with patch.object(
         ok_client.session,
         "get",
@@ -266,6 +333,7 @@ def test_eds_client_pagination_dedup_and_bounds(
     ):
         df = ok_client.fetch_dataset("Elspotprices", "2025-01-01", "2025-01-02", use_cache=False)
     assert df["HourUTC"].tolist() == ["2025-01-01T00:00:00", "2025-01-01T01:00:00"]
+    assert df["v"].tolist() == [99, 2]
 
 
 # ---------------------------------------------------------------------------
@@ -313,8 +381,8 @@ def test_currency_audit_native_eur_fallback_and_dkk_confusion() -> None:
 
 def test_day_ahead_dst_and_oct1_cutover_stitching() -> None:
     cfg = load_config()
-    # Full synthetic 2025 hourly UTC spine for Elspotprices (up to 2025-09-30 21:00Z = 23:00 DK)
-    pre_utc = pd.date_range("2025-01-01 00:00", "2025-09-30 21:00", freq="h", tz="UTC")
+    # Full synthetic 2025 hourly UTC spine for Elspotprices (2024-12-31 23:00Z = 2025-01-01 00:00 DK .. 2025-09-30 21:00Z = 23:00 DK)
+    pre_utc = pd.date_range("2024-12-31 23:00", "2025-09-30 21:00", freq="h", tz="UTC")
     # Post-cutover 15-min UTC spine (from 2025-09-30 22:00Z = 2025-10-01 00:00 DK through end of year)
     post_utc = pd.date_range("2025-09-30 22:00", "2025-12-31 22:45", freq="15min", tz="UTC")
 
@@ -422,6 +490,36 @@ def test_imbalance_march4_25_75_weighted_stitching() -> None:
     assert meta["dst_avg_hours"] == []
 
 
+def test_reindex_gap_guard_and_unified_dst_flags() -> None:
+    spine = pd.date_range("2025-03-30 00:00", periods=8, freq="h")
+    # 3-hour contiguous interior gap exceeds default max_gap_hours=2 -> ValueError
+    s_big_gap = pd.Series([10.0, 20.0, 30.0, 40.0, 50.0], index=[spine[0], spine[1], spine[5], spine[6], spine[7]])
+    with pytest.raises(ValueError, match="max_interp_gap_hours=2"):
+        _reindex_and_interpolate_area(s_big_gap, spine, "test_big_gap")
+
+    # Leading/trailing boundary NaN rejected (no silent bfill/ffill)
+    s_lead = pd.Series([10.0, 20.0], index=[spine[1], spine[2]])
+    with pytest.raises(ValueError, match="Boundary NaN"):
+        _reindex_and_interpolate_area(s_lead, spine[:3], "test_lead")
+    s_trail = pd.Series([10.0, 20.0], index=[spine[0], spine[1]])
+    with pytest.raises(ValueError, match="Boundary NaN"):
+        _reindex_and_interpolate_area(s_trail, spine[:3], "test_trail")
+
+    # 1-hour interior gap interpolates cleanly
+    s_ok = pd.Series([10.0, 30.0], index=[spine[1], spine[3]])
+    vals, missing = _reindex_and_interpolate_area(s_ok, spine[1:4], "test_ok")
+    assert vals.tolist() == [10.0, 20.0, 30.0]
+    assert missing == [spine[2]]
+
+    # Unified flag merges across tables/zones with priority dst_avg > dst_interp > gap_interp > ok
+    flags = merge_dst_flags(
+        spine,
+        dst_avg_hours={"2025-03-30 05:00"},
+        missing_hours_all={"2025-03-30 02:00", "2025-03-30 04:00", "2025-03-30 05:00"},
+    )
+    assert flags.tolist() == ["ok", "ok", "dst_interp", "ok", "gap_interp", "dst_avg", "ok", "ok"]
+
+
 def test_verify_pcs_energy_balance_confirms_plus_is_import() -> None:
     raw = pd.DataFrame(
         {
@@ -465,6 +563,19 @@ def test_audit_great_belt_sign_bounds_loss_and_correlation() -> None:
     assert res["anti_sign_match_rate"] == pytest.approx(1.0)
     assert res["corr_with_dk1_wind_surplus"] > 0.9
     assert res["mean_loss_pct"] == pytest.approx(2.0, abs=0.05)
+
+    # Symmetric sending-end >600 MW check also counts DK2 -> DK1 sending >600 MW
+    df_rev = pd.DataFrame(
+        {
+            "dk1_wind_mw": [1000.0, 1000.0],
+            "dk1_load_mw": [2000.0, 2000.0],
+            "gb_dk1_exchange_mwh": [595.0, -605.0],
+            "gb_dk2_exchange_mwh": [-605.0, 595.0],
+            "gb_flow_mw": [-595.0, 605.0],
+            "gb_implied_loss_mw": [10.0, 10.0],
+        }
+    )
+    assert audit_great_belt(df_rev)["gb_hours_gt_600mw_sending"] == 2
 
 
 # ---------------------------------------------------------------------------
@@ -596,6 +707,8 @@ def test_persisted_2025_parquets_invariants() -> None:
     assert int((yr["da_source"] == "DayAheadPrices").sum()) == 2208
     assert np.allclose(yr["dk1_wind_mw"], yr["dk1_offshore_wind_mw"] + yr["dk1_onshore_wind_mw"], atol=1e-6)
     assert np.allclose(yr["gb_flow_mw"], -yr["gb_dk1_exchange_mwh"], atol=1e-6)
+    # Ensure no negative-zero artifacts (-0.0) remain in gb_flow_mw
+    assert not bool(np.any(np.signbit(yr["gb_flow_mw"].to_numpy(dtype=float)) & (yr["gb_flow_mw"].to_numpy(dtype=float) == 0.0)))
 
     # Storm week 168h invariants
     sw = pd.read_parquet(storm_path)
