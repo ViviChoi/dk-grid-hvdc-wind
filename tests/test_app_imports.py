@@ -33,9 +33,17 @@ FORBIDDEN_MODULES = frozenset(
         "pyyaml",
         "dk_grid",
         "importlib",
+        "subprocess",
+        "shutil",
+        "ctypes",
+        "runpy",
+        "pkgutil",
+        "ssl",
+        "ftplib",
+        "xmlrpc",
     }
 )
-FORBIDDEN_DYNAMIC_CALLS = frozenset({"__import__", "exec", "eval", "import_module"})
+FORBIDDEN_DYNAMIC_CALLS = frozenset({"__import__", "exec", "eval", "compile", "import_module"})
 
 HARDCODED_RUN_NUMERALS = (
     "15,585,864",
@@ -140,8 +148,15 @@ def test_no_user_paths_no_hardcoded_kpis_and_xss_guards() -> None:
     assert "html.escape(" in utils_src
     assert "_ALLOWED_CARD_COLORS" in utils_src
     assert "VERBATIM_FOOTER" in utils_src
-    assert EXPECTED_FOOTER.split("Engine:")[0].strip() in utils_src
-    assert "Engine: PyPSA (Dual-Island SCLOPF & AC PF) & HiGHS. MIT License" in utils_src
+    # Verify exact concatenated VERBATIM_FOOTER value via AST literal evaluation.
+    utils_tree = ast.parse(utils_src, filename="utils.py")
+    footer_value = None
+    for node in utils_tree.body:
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name) and tgt.id == "VERBATIM_FOOTER":
+                    footer_value = ast.literal_eval(node.value)
+    assert footer_value == EXPECTED_FOOTER
 
 
 def test_streamlit_config_toml() -> None:
@@ -186,30 +201,52 @@ def test_hvdc_valve_lab_interactive_transitions_and_metric_colors() -> None:
     assert not at.error
 
     # Switch through outage cases including narrow (50%) and single-point (0%)!
-    for outage in ["Base N-0", "Great Belt 50%", "Great Belt 0%", "Outage: DK2_L03_1_3", "Base N-0"]:
-        at.selectbox(key="mode_a_outage").set_value(outage).run()
-        assert not at.exception, f"Valve Lab failed on outage={outage}: {at.exception}"
-        assert not at.error
+    # Verify Base N-0 optimal has 0 AC overloads -> GRAY (not red alarm!), and setpoint sanitization!
+    opt_ovl_m = _metric_by_label(at, "AC Overloads")
+    assert opt_ovl_m.value == "0"
+    assert opt_ovl_m.proto.color == Metric_pb2.Metric.MetricColor.GRAY
+    assert abs(float(at.session_state["mode_a_setpoint"]) - 100.0) < 1e-9
 
-    # At Great Belt 0%, verify single-point info pill works without select_slider crash
-    at.button(key="preset_gb0").click().run()
-    assert not at.exception, f"preset_gb0 failed: {at.exception}"
+    at.selectbox(key="mode_a_outage").set_value("Base N-0").run()
+    at.select_slider(key="mode_a_setpoint").set_value(-600.0).run()
+    assert abs(float(at.session_state["mode_a_setpoint"]) - (-600.0)) < 1e-9
+
+    # Narrowing to Great Belt 50% ([-300..+300]) must clamp -600 -> -300 cleanly!
+    at.selectbox(key="mode_a_outage").set_value("Great Belt 50%").run()
+    assert not at.exception
+    assert abs(float(at.session_state["mode_a_setpoint"]) - (-300.0)) < 1e-9
+
+    # Narrowing to Great Belt 0% ([0.0]) must clamp -300 -> 0.0 without select_slider crash!
+    at.selectbox(key="mode_a_outage").set_value("Great Belt 0%").run()
+    assert not at.exception
+    assert abs(float(at.session_state["mode_a_setpoint"]) - 0.0) < 1e-9
     assert len(at.info) >= 1
 
-    # Click through all presets; Worst AC should show RED (worse = higher cost/curt/loading!)
-    for btn_key in ["preset_gb50", "preset_hist", "preset_worst", "preset_opt"]:
+    # Expanding to Outage: DK2_L03_1_3 retains valid 0.0 MW setpoint!
+    at.selectbox(key="mode_a_outage").set_value("Outage: DK2_L03_1_3").run()
+    assert not at.exception
+    assert abs(float(at.session_state["mode_a_setpoint"]) - 0.0) < 1e-9
+
+    at.selectbox(key="mode_a_outage").set_value("Base N-0").run()
+    assert not at.exception
+
+    # Click through all presets; Worst AC should show RED (worse = higher cost/curt/loading/overloads!)
+    for btn_key in ["preset_gb50", "preset_gb0", "preset_hist", "preset_worst", "preset_opt"]:
         at.button(key=btn_key).click().run()
         assert not at.exception, f"{btn_key} failed: {at.exception}"
 
-    # Verify inverse semantics on Worst AC preset (higher cost & loading than Base N-0 opt -> RED!)
+    # Verify inverse semantics on Worst AC preset (higher cost, loading & 1 overload -> RED!)
     at.button(key="preset_worst").click().run()
     assert not at.exception
     cost_m = _metric_by_label(at, "Hourly Cost")
     curt_m = _metric_by_label(at, "Wind Curtailment")
     dk2_m = _metric_by_label(at, "DK2 Max AC")
+    worst_ovl_m = _metric_by_label(at, "AC Overloads")
     assert cost_m.proto.color == Metric_pb2.Metric.MetricColor.RED
     assert curt_m.proto.color == Metric_pb2.Metric.MetricColor.RED
     assert dk2_m.proto.color == Metric_pb2.Metric.MetricColor.RED
+    assert worst_ovl_m.value == "1"
+    assert worst_ovl_m.proto.color == Metric_pb2.Metric.MetricColor.RED
 
     # Return to Base N-0 and sweep slider
     at.button(key="preset_opt").click().run()
@@ -224,9 +261,13 @@ def test_storm_week_dispatch_page_apptest() -> None:
 
     cost_m = _metric_by_label(at, "Total Cost (168 h)")
     curt_m = _metric_by_label(at, "Wind Curtailment")
+    cyc_m = _metric_by_label(at, "Low-Value Cycling Eliminated")
+    val_m = _metric_by_label(at, "Retained vs Eliminated Value")
     imb_m = _metric_by_label(at, "Unclipped Imb. Net Profit")
     assert cost_m.proto.color == Metric_pb2.Metric.MetricColor.GREEN
     assert curt_m.proto.color == Metric_pb2.Metric.MetricColor.GREEN
+    assert cyc_m.proto.color == Metric_pb2.Metric.MetricColor.GREEN
+    assert val_m.proto.color == Metric_pb2.Metric.MetricColor.GRAY
     assert imb_m.proto.color == Metric_pb2.Metric.MetricColor.GREEN
 
     for sid in ["s1_rigid_hvdc_baseline", "s3b_dynamic_hvdc_bess_deg0", "s4_gb0_no_bess"]:
@@ -269,4 +310,5 @@ def test_operator_notes_page_apptest() -> None:
     assert "DAY #1" in joined_md
     assert "DAY #2" in joined_md
     assert "DAY #3" in joined_md
+    assert "Caveat:</strong> ADR-006 transit-corridor caveat:" not in joined_md
     assert EXPECTED_FOOTER in html.unescape(joined_md)

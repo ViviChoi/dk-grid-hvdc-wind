@@ -9,9 +9,17 @@
 - **Shared Chrome, Palette & XSS Safety:** [`app/utils.py`](../app/utils.py) implements the Okabe-Ito colorblind-safe palette, `plotly_white` defaults, `safe_text()` (`html.escape(..., quote=True)`), `_ALLOWED_CARD_COLORS` allowlist, `render_html_table()` (zero-clipping responsive tables with full escaping), float-tolerance filtering (`filter_float_eq`), the dynamic benchmark disclosure banner, and the verbatim footer:
   > `Data: Energinet Energi Data Service (DK1 & DK2). Engine: PyPSA (Dual-Island SCLOPF & AC PF) & HiGHS. MIT License`
 
-## 2. Five Interactive Pages & Real-Chrome Visual QA (`1440×1120`)
+## 2. Five Interactive Pages & Real-Chrome Visual QA (Full-Page Captures)
 
-All 5 pages were booted cold on localhost (`127.0.0.1:8515`, headless) and inspected in real Chrome via in-app sidebar navigation after full settle (`statusPresent = false`, `hdrText = "Deploy"`, `headerConnecting = false`, `disabledWrap = 0`, `exceptions = 0`, `skeletons = 0`, `opacity = "1"`, `footerOk = true`).
+All 5 pages were booted cold on localhost (`127.0.0.1:8515`, headless) and inspected in real Chrome via in-app sidebar navigation after full settle (`statusPresent = false`, `hdrText = "Deploy"`, `headerConnecting = false`, `disabledWrap = 0`, `exceptions = 0`, `skeletons = 0`, `opacity = "1"`, `footerOk = true`). Each screenshot in `docs/screenshots/` is a complete full-page PNG from `y = 0` (title + disclosure banner) down through the verbatim footer:
+
+| Screenshot | Dimensions | Size |
+|---|---:|---:|
+| `home.png` | `1440 × 2455` | `600K` |
+| `hvdc_valve_lab.png` | `1440 × 2112` | `427K` |
+| `storm_week_dispatch.png` | `1440 × 2649` | `524K` |
+| `contingency_ac_audit.png` | `1440 × 2680` | `489K` |
+| `operator_notes.png` | `1440 × 2395` | `605K` |
 
 1. **Page 1 — `app/Home.py` (*Denmark Dual-Island HVDC & Wind Cockpit*):**
    - Executive KPI strip with verified `delta_color` semantics (`inverse` on curtailment & cost reductions, `normal` on BESS buffering & AC convergence, `off` on `600 MW`-denominator GB utilization), equal-height H1–H4 falsifiable hypotheses scorecard, multi-scenario cost & island-stacked curtailment comparison charts (with core/ablation toggle), ADR-006 transit-corridor note, and full 11-column zero-clipping 8-scenario summary table.
@@ -50,5 +58,5 @@ All 5 pages were booted cold on localhost (`127.0.0.1:8515`, headless) and inspe
 
 ## 5. Known Limits
 
-- Primary screenshots in `docs/screenshots/` capture the `1440×1120` above-the-fold view of each page; lower scrolled bands (sweep curves, H2 ledger, AC voltage/scatter, daily progression, and footers) were separately scroll-captured and visually inspected in Chrome during QA.
 - App serves precomputed 2025 artifacts (`1.28 MiB` total under `data/processed/`) and does not invoke `PyPSA`/`HiGHS` live at request time.
+- Full-page captures temporarily expanded the Chrome viewport height during QA to bypass Streamlit's internal `.stMain` scroll container, producing complete single-PNG views from title through footer without modifying app layout CSS.

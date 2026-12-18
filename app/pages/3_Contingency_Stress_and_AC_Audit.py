@@ -5,7 +5,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
@@ -96,6 +95,18 @@ with_bess_curts = [
     for c in caps
 ]
 
+def _fmt_delta_eur_k(value: float) -> str:
+    sign = "+" if value > 0 else ("-" if value < 0 else "")
+    return f"{sign}€{abs(value) / 1e3:,.0f}k"
+
+
+def _fmt_delta_eur(value: float) -> str:
+    sign = "+" if value > 0 else ("-" if value < 0 else "")
+    return f"{sign}€{abs(value):,.0f}"
+
+
+s3a_cdeg = float(summary_df.set_index("scenario_id").loc["s3a_dynamic_hvdc_bess_deg20", "bess_c_deg_eur_mwh"])
+
 col_h3a, col_h3b, col_h3c = st.columns([1.2, 1.2, 1.0])
 with col_h3a:
     fig_ccost = go.Figure(
@@ -105,20 +116,22 @@ with col_h3a:
                 x=cap_labels,
                 y=no_bess_costs,
                 marker_color=utils.PALETTE["vermilion"],
-                text=[f"€{v/1e3:+,.0f}k" for v in no_bess_costs],
+                text=[_fmt_delta_eur_k(v) for v in no_bess_costs],
+                customdata=[_fmt_delta_eur(v) for v in no_bess_costs],
                 textposition="outside",
                 cliponaxis=False,
-                hovertemplate="GB %{x} (No BESS)<br>Δ Cost vs 600 MW: €%{y:+,.0f}<extra></extra>",
+                hovertemplate="GB %{x} (No BESS)<br>Δ Cost vs 600 MW: %{customdata}<extra></extra>",
             ),
             go.Bar(
-                name="+BESS (20 €/MWh)",
+                name=f"+BESS ({s3a_cdeg:.0f} €/MWh)",
                 x=cap_labels,
                 y=with_bess_costs,
                 marker_color=utils.PALETTE["green"],
-                text=[f"€{v/1e3:+,.0f}k" for v in with_bess_costs],
+                text=[_fmt_delta_eur_k(v) for v in with_bess_costs],
+                customdata=[_fmt_delta_eur(v) for v in with_bess_costs],
                 textposition="outside",
                 cliponaxis=False,
-                hovertemplate="GB %{x} (+BESS)<br>Δ Cost vs 600 MW: €%{y:+,.0f}<extra></extra>",
+                hovertemplate="GB %{x} (+BESS)<br>Δ Cost vs 600 MW: %{customdata}<extra></extra>",
             ),
         ]
     )
@@ -151,7 +164,7 @@ with col_h3b:
                 hovertemplate="GB %{x} (No BESS)<br>Δ Curt vs 600 MW: %{y:+,.1f} MWh<extra></extra>",
             ),
             go.Bar(
-                name="+BESS (20 €/MWh)",
+                name=f"+BESS ({s3a_cdeg:.0f} €/MWh)",
                 x=cap_labels,
                 y=with_bess_curts,
                 marker_color=utils.PALETTE["sky"],
@@ -346,13 +359,19 @@ for vcls in ["HV Slack", "HV PV", "HV PQ", "LV PV", "LV PQ"]:
                 "width": 4,
             },
             customdata=list(
-                zip(grp["v_min_pu"], grp["v_max_pu"], grp["v_nom_kv"], grp["overvoltage_hours_gt_105"])
+                zip(
+                    [utils.safe_text(b) for b in grp["bus"]],
+                    grp["v_min_pu"],
+                    grp["v_max_pu"],
+                    grp["v_nom_kv"],
+                    grp["overvoltage_hours_gt_105"],
+                )
             ),
             hovertemplate=(
-                "<b>%{x}</b> (" + vcls + ")<br>"
+                "<b>%{customdata[0]}</b> (" + utils.safe_text(vcls) + ")<br>"
                 "Mean: %{y:.4f} p.u.<br>"
-                "Range: %{customdata[0]:.4f}–%{customdata[1]:.4f} p.u. (%{customdata[2]:.3g} kV)<br>"
-                "Hours > 1.05 p.u.: %{customdata[3]}<extra></extra>"
+                "Range: %{customdata[1]:.4f}–%{customdata[2]:.4f} p.u. (%{customdata[3]:.3g} kV)<br>"
+                "Hours > 1.05 p.u.: %{customdata[4]}<extra></extra>"
             ),
         )
     )
@@ -379,7 +398,7 @@ fig_volt.update_layout(legend={"orientation": "h", "yanchor": "bottom", "y": 1.0
 utils.apply_plotly_defaults(
     fig_volt,
     height=385,
-    title=f"28-Bus Voltage Distribution (Min / Mean / Max p.u.) · {label_map[selected_sid]}",
+    title=f"28-Bus Voltage Distribution (Min / Mean / Max p.u.) · {utils.safe_text(label_map[selected_sid])}",
     margin={"l": 58, "r": 24, "t": 84, "b": 68},
 )
 fig_volt.update_xaxes(categoryorder="array", categoryarray=v_sub["bus"].tolist(), tickangle=-38, tickfont={"size": 10})
@@ -439,7 +458,16 @@ with col_ac1:
         title="168h Peak AC vs DC Branch Loading (%)",
         margin={"l": 56, "r": 16, "t": 84, "b": 46},
     )
-    fig_ac_ts.update_yaxes(title_text="Loading (%)", range=[0, 108])
+    max_branch_pct = float(
+        max(
+            a_sub["max_ac_line_loading_pct"].max(),
+            a_sub["max_ac_trafo_loading_pct"].max(),
+            a_sub["max_dc_line_loading_pct"].max(),
+            a_sub["max_dc_trafo_loading_pct"].max(),
+        )
+    )
+    ac_axis_top = max(105.0, max_branch_pct * 1.08)
+    fig_ac_ts.update_yaxes(title_text="Loading (%)", range=[0, ac_axis_top])
     st.plotly_chart(fig_ac_ts, width="stretch")
 
 with col_ac2:
@@ -465,7 +493,7 @@ with col_ac2:
         )
     )
     diag_min = float(min(a_sub["max_dc_line_loading_pct"].min(), a_sub["max_dc_trafo_loading_pct"].min())) * 0.94
-    diag_max = 102.0
+    diag_max = max(102.0, max_branch_pct * 1.08)
     fig_scat.add_trace(
         go.Scatter(
             x=[diag_min, diag_max],

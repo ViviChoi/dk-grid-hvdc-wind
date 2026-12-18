@@ -109,11 +109,13 @@ with c5:
         ),
     )
 
+max_shed = float(summary_df["load_shedding_mwh"].max())
+max_bal = float((summary_df["dk1_balancing_mwh"] + summary_df["dk2_balancing_mwh"]).max())
 st.caption(
     f"Denominators: Curtailment % = curtailed / {wind_avail_total:,.1f} MWh available wind; "
     f"GB Util % = mean |flow| / {gb_denom:.0f} MW nominal; "
     f"BESS EFC = discharged / {bess_e_nom:.0f} MWh total energy. "
-    f"Emergency load shedding & Slack balancing reserve = {float(s2['load_shedding_mwh']):.1f} MWh across all "
+    f"Max emergency load shedding = {max_shed:.1f} MWh & Slack balancing = {max_bal:.1f} MWh across all "
     f"{len(summary_df)} scenarios."
 )
 
@@ -153,7 +155,10 @@ core_only = st.toggle(
     key="home_core_only",
 )
 plot_df = summary_df.loc[summary_df["group"].isin(["core", "ablation"])].copy() if core_only else summary_df.copy()
-x_labels = [utils.SHORT_SCENARIO_LABELS.get(str(sid), str(sid)) for sid in plot_df["scenario_id"]]
+x_labels = [
+    utils.SHORT_SCENARIO_LABELS.get(str(sid), utils.safe_text(sid))
+    for sid in plot_df["scenario_id"]
+]
 full_labels = [utils.safe_text(lbl) for lbl in plot_df["label"]]
 
 group_colors = {

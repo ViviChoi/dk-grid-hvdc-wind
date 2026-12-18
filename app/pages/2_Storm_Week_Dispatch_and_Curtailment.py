@@ -34,7 +34,7 @@ kpis = utils.apply_page_chrome(
 
 summary_df = utils.ordered_scenarios(utils.load_table("scenario_summary"))
 hourly_df = utils.load_table("hourly_dispatch_168h")
-storm_df = utils.load_table("dk_storm_week_2025")
+storm_df = utils.load_table("dk_storm_week_2025").sort_values("timestamp_dk").reset_index(drop=True)
 h2 = kpis["h2_economics"]
 meta = kpis["metadata"]
 
@@ -317,7 +317,14 @@ else:
     )
 
 fig_tl.update_layout(
-    legend={"orientation": "h", "yanchor": "bottom", "y": 1.045, "x": 0.0, "font": {"size": 11}},
+    legend={
+        "orientation": "h",
+        "traceorder": "normal",
+        "yanchor": "bottom",
+        "y": 1.045,
+        "x": 0.0,
+        "font": {"size": 11},
+    },
     barmode="relative",
 )
 utils.apply_plotly_defaults(
@@ -430,15 +437,15 @@ with h2c1:
         "Low-Value Cycling Eliminated",
         f"-{float(h2['wear_eliminated_mwh']):,.1f} MWh",
         delta=f"-{float(h2['wear_eliminated_pct']):.2f}% vs S3b (c_deg=0)",
-        delta_color="normal",
-        help="Eliminating sub-hurdle cycling reduces unnecessary battery aging.",
+        delta_color="inverse",
+        help="Fewer sub-hurdle cycles reduces unnecessary battery aging.",
     )
 with h2c2:
     st.metric(
         "Retained vs Eliminated Value",
         f"€{float(h2['s3a_avg_net_saving_eur_per_mwh']):.2f}/MWh",
         delta=f"Cut cycles: €{float(h2['eliminated_cycles_marginal_value_eur_per_mwh']):.2f} < €{c_deg_val:.0f}",
-        delta_color="normal",
+        delta_color="off",
     )
 with h2c3:
     st.metric(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -33,75 +34,77 @@ meta = kpis["metadata"]
 extreme_days = kpis["extreme_days"]
 hourly_df = utils.load_table("hourly_dispatch_168h")
 summary_df = utils.load_table("scenario_summary").set_index("scenario_id")
-h1_caveat = utils.safe_text(
+raw_h1_caveat = str(
     next(h["caveat"] for h in kpis["hypotheses"] if h["hypothesis_id"] == "H1")
 )
+h1_caveat = utils.safe_text(
+    re.sub(r"^\s*ADR-006\s+transit-corridor\s+caveat\s*:\s*", "", raw_h1_caveat, flags=re.IGNORECASE)
+)
 
-# Operational Architecture & Provenance
-col_arch, col_prov = st.columns([1.35, 1.0])
-with col_arch:
-    st.markdown("### Dual-Island Operational Architecture")
-    gb_cap = float(meta["gb_utilization_denominator_mw"])
-    loss_pct = (1.0 - float(meta["gb_efficiency"])) * 100.0
-    bess_rte = float(meta["bess_round_trip_efficiency"]) * 100.0
-    bess_total = float(summary_df.loc["s3a_dynamic_hvdc_bess_deg20", "bess_total_e_nom_mwh"])
-    bess_cdeg = float(summary_df.loc["s3a_dynamic_hvdc_bess_deg20", "bess_c_deg_eur_mwh"])
-    st.markdown(
-        (
-            '<div class="dk-card" style="border-top:4px solid '
-            f'{utils.safe_color("#0F4C81")};">'
-            '<div class="dk-card-body" style="font-size:0.86rem;line-height:1.58;">'
-            '<strong>• Two Asynchronous 50 Hz Grids:</strong> '
-            '<code>DK1</code> (Western Denmark — Continental Europe / RGCE) and '
-            '<code>DK2</code> (Eastern Denmark — Nordic Synchronous Area) share zero AC tie lines. '
-            'Modeling each island as its own IEEE 14-bus network with a dedicated AC slack bus '
-            'prevents singular Jacobian matrices in full AC power flow.<br>'
-            f'<strong>• Storebælt Great Belt HVDC Bridge:</strong> Stylized as a bidirectional complementary '
-            f'<code>{utils.safe_text(f"{gb_cap:.0f}")} MW</code> LCC link pair with '
-            f'<strong>{utils.safe_text(f"{loss_pct:.1f}")}%</strong> converter/cable loss '
-            'connecting HV buses <code>DK1_b3</code> ↔ <code>DK2_b3</code>.<br>'
-            f'<strong>• Landing-Node BESS:</strong> <code>{utils.safe_text(f"{bess_total:.0f}")} MWh</code> '
-            f'total storage ({utils.safe_text(f"{bess_rte:.0f}")}% round-trip efficiency, '
-            f'€{utils.safe_text(f"{bess_cdeg:.0f}")}/MWh wear hurdle) sited directly at the HVDC landing hubs '
-            'to absorb surplus wind, relieve local thermal limits, and buffer bipolar HVDC trips.<br>'
-            f'<strong>• ADR-006 External Transit-Corridor Caveat:</strong> {h1_caveat}'
-            '</div></div>'
-        ),
-        unsafe_allow_html=True,
-    )
+# Operational Architecture & Provenance (equal-height CSS 2-column grid)
+gb_cap = float(meta["gb_utilization_denominator_mw"])
+loss_pct = (1.0 - float(meta["gb_efficiency"])) * 100.0
+bess_rte = float(meta["bess_round_trip_efficiency"]) * 100.0
+bess_total = float(summary_df.loc["s3a_dynamic_hvdc_bess_deg20", "bess_total_e_nom_mwh"])
+bess_cdeg = float(summary_df.loc["s3a_dynamic_hvdc_bess_deg20", "bess_c_deg_eur_mwh"])
+n_scenarios = len(summary_df)
+storm_hours = int(meta["storm_week_hours"])
+mode_a_pts = int(kpis["mode_a_summary"]["total_sweep_points"])
+mode_b_wall = utils.safe_text(f"{float(meta['mode_b_wall_time_s']):.2f}")
+mode_b_opt = utils.safe_text(f"{float(meta['mode_b_total_opt_time_s']):.2f}")
+mode_b_pf = utils.safe_text(f"{float(meta['mode_b_total_pf_time_s']):.2f}")
+mode_a_wall = utils.safe_text(f"{float(meta['mode_a_wall_time_s']):.2f}")
+pipe_wall = utils.safe_text(f"{float(meta['pipeline_wall_time_s']):.2f}")
+bundle_mib = utils.safe_text(f"{int(kpis['total_processed_bytes']) / (1024 * 1024):.2f}")
+n_artifacts = len(kpis["artifact_sizes_bytes"])
 
-with col_prov:
-    st.markdown("### Compute & Artifact Provenance")
-    mode_b_wall = utils.safe_text(f"{float(meta['mode_b_wall_time_s']):.2f}")
-    mode_b_opt = utils.safe_text(f"{float(meta['mode_b_total_opt_time_s']):.2f}")
-    mode_b_pf = utils.safe_text(f"{float(meta['mode_b_total_pf_time_s']):.2f}")
-    mode_a_wall = utils.safe_text(f"{float(meta['mode_a_wall_time_s']):.2f}")
-    pipe_wall = utils.safe_text(f"{float(meta['pipeline_wall_time_s']):.2f}")
-    bundle_mib = utils.safe_text(f"{int(kpis['total_processed_bytes']) / (1024 * 1024):.2f}")
-    n_artifacts = len(kpis["artifact_sizes_bytes"])
-    st.markdown(
-        (
-            '<div class="dk-card" style="border-top:4px solid '
-            f'{utils.safe_color("#009E73")};">'
-            '<div class="dk-card-body" style="font-size:0.84rem;line-height:1.6;">'
-            f'<strong>Solver:</strong> {utils.safe_text(str(meta["solver"]).upper())} '
-            f'{utils.safe_text(meta["highs_version"])}<br>'
-            f'<strong>PyPSA:</strong> {utils.safe_text(meta["pypsa_version"])} '
-            f'&nbsp;|&nbsp; <strong>pandas:</strong> {utils.safe_text(meta["pandas_version"])}<br>'
-            f'<strong>Mode B (8×168h SCLOPF + AC PF):</strong> {mode_b_wall} s wall '
-            f'({mode_b_opt} s opt, {mode_b_pf} s PF)<br>'
-            f'<strong>Mode A (99-pt Sweep + AC PF):</strong> {mode_a_wall} s wall<br>'
-            f'<strong>Total Pipeline Wall Time:</strong> {pipe_wall} s<br>'
-            f'<strong>Processed Bundle Size:</strong> {bundle_mib} MiB '
-            f'({n_artifacts} read-only files)<br>'
-            f'<strong>Schema Version:</strong> {utils.safe_text(kpis["schema_version"])}<br>'
-            '<strong>Cloud Runtime:</strong> 5-package allowlist '
-            '(<code>numpy</code>, <code>pandas</code>, <code>plotly</code>, '
-            '<code>pyarrow</code>, <code>streamlit</code>)'
-            '</div></div>'
-        ),
-        unsafe_allow_html=True,
-    )
+st.markdown(
+    (
+        '<div class="dk-card-grid dk-card-grid-2">'
+        f'<div class="dk-card" style="border-top:4px solid {utils.safe_color("#0F4C81")};">'
+        '<div>'
+        '<div class="dk-card-title" style="font-size:1.05rem;margin-bottom:0.55rem;">'
+        'Dual-Island Operational Architecture</div>'
+        '<div class="dk-card-body" style="font-size:0.85rem;line-height:1.58;">'
+        '<strong>• Two Asynchronous 50 Hz Grids:</strong> '
+        '<code>DK1</code> (Western Denmark — Continental Europe / RGCE) and '
+        '<code>DK2</code> (Eastern Denmark — Nordic Synchronous Area) share zero AC tie lines. '
+        'Modeling each island as its own IEEE 14-bus network with a dedicated AC slack bus '
+        'prevents singular Jacobian matrices in full AC power flow.<br>'
+        '<strong>• Storebælt Great Belt HVDC Bridge:</strong> Stylized as a bidirectional complementary '
+        f'<code>{utils.safe_text(f"{gb_cap:.0f}")} MW</code> LCC link pair with '
+        f'<strong>{utils.safe_text(f"{loss_pct:.1f}")}%</strong> converter/cable loss '
+        'connecting HV buses <code>DK1_b3</code> ↔ <code>DK2_b3</code>.<br>'
+        f'<strong>• Landing-Node BESS:</strong> <code>{utils.safe_text(f"{bess_total:.0f}")} MWh</code> '
+        f'total storage ({utils.safe_text(f"{bess_rte:.0f}")}% round-trip efficiency, '
+        f'€{utils.safe_text(f"{bess_cdeg:.0f}")}/MWh wear hurdle) sited directly at the HVDC landing hubs '
+        'to absorb surplus wind, relieve local thermal limits, and buffer bipolar HVDC trips.<br>'
+        f'<strong>• ADR-006 External Transit-Corridor Caveat:</strong> {h1_caveat}'
+        '</div></div></div>'
+        f'<div class="dk-card" style="border-top:4px solid {utils.safe_color("#009E73")};">'
+        '<div>'
+        '<div class="dk-card-title" style="font-size:1.05rem;margin-bottom:0.55rem;">'
+        'Compute &amp; Artifact Provenance</div>'
+        '<div class="dk-card-body" style="font-size:0.85rem;line-height:1.64;">'
+        f'<strong>Solver:</strong> {utils.safe_text(str(meta["solver"]).upper())} '
+        f'{utils.safe_text(meta["highs_version"])}<br>'
+        f'<strong>PyPSA:</strong> {utils.safe_text(meta["pypsa_version"])} '
+        f'&nbsp;|&nbsp; <strong>pandas:</strong> {utils.safe_text(meta["pandas_version"])}<br>'
+        f'<strong>Mode B ({n_scenarios}×{storm_hours}h SCLOPF + AC PF):</strong> {mode_b_wall} s wall '
+        f'({mode_b_opt} s opt, {mode_b_pf} s PF)<br>'
+        f'<strong>Mode A ({mode_a_pts}-pt Sweep + AC PF):</strong> {mode_a_wall} s wall<br>'
+        f'<strong>Total Pipeline Wall Time:</strong> {pipe_wall} s<br>'
+        f'<strong>Processed Bundle Size:</strong> {bundle_mib} MiB '
+        f'({n_artifacts} read-only files)<br>'
+        f'<strong>Schema Version:</strong> {utils.safe_text(kpis["schema_version"])}<br>'
+        '<strong>Cloud Runtime:</strong> 5-package allowlist '
+        '(<code>numpy</code>, <code>pandas</code>, <code>plotly</code>, '
+        '<code>pyarrow</code>, <code>streamlit</code>)'
+        '</div></div></div>'
+        '</div>'
+    ),
+    unsafe_allow_html=True,
+)
 
 # Three Extreme Storm-Day Post-Mortem Cards (equal-height CSS grid, strict escaping)
 st.markdown("### Three Extreme Storm-Day Post-Mortem Briefings")
@@ -200,7 +203,7 @@ col_d1, col_d2 = st.columns(2)
 series_meta = [
     ("s1_rigid_hvdc_baseline", "S1 Rigid HVDC", utils.PALETTE["slate"]),
     ("s2_dynamic_hvdc_valve", "S2 Dynamic HVDC", utils.PALETTE["navy"]),
-    ("s3a_dynamic_hvdc_bess_deg20", "S3a +BESS (20 €/MWh)", utils.PALETTE["green"]),
+    ("s3a_dynamic_hvdc_bess_deg20", f"S3a +BESS ({bess_cdeg:.0f} €/MWh)", utils.PALETTE["green"]),
 ]
 with col_d1:
     fig_dc = go.Figure()

@@ -5,8 +5,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import numpy as np
-import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
@@ -130,10 +128,7 @@ available_setpoints = [float(x) for x in case_sweep["hvdc_setpoint_mw"].tolist()
 
 # Sanitize setpoint BEFORE widget creation when switching outage narrows feasible range.
 current_sp = float(st.session_state.get("mode_a_setpoint", available_setpoints[0]))
-if not any(abs(current_sp - opt) < 1e-9 for opt in available_setpoints):
-    st.session_state["mode_a_setpoint"] = utils.nearest_float(available_setpoints, current_sp)
-else:
-    st.session_state["mode_a_setpoint"] = utils.nearest_float(available_setpoints, current_sp)
+st.session_state["mode_a_setpoint"] = utils.nearest_float(available_setpoints, current_sp)
 
 with ctrl_right:
     if len(available_setpoints) == 1:
@@ -210,7 +205,7 @@ with k5:
         label="AC Overloads",
         value=f"{active_ovl}",
         delta=f"Peak {active_max_ac:.2f}% AC",
-        delta_color="inverse",
+        delta_color="inverse" if active_ovl > 0 else "off",
         help=(
             f"Branches > 100% thermal rating under AC PF. "
             f"Bus voltage range: {active_vmin:.3f}–{active_vmax:.3f} p.u."
