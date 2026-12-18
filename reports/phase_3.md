@@ -36,27 +36,27 @@ Note: IEEE-14 transformers are lossless (`r = 0`), causing PyPSA's informational
 
 | Scenario | Great Belt Mode / Cap | BESS (`100/200 + 50/100`) | Status | `opt_solve_time_s` | `pf_solve_time_s` | AC Conv (`336` island-snaps) |
 |---|---|---|---:|---:|---:|---:|
-| `s1_rigid_hvdc_baseline` | Rigid 2025 actual (`600 MW`) | No | `ok / optimal` | `0.79 s` | `1.94 s` | `100.0%` |
-| `s2_dynamic_hvdc_valve` | Dynamic (`600 MW`) | No | `ok / optimal` | `0.68 s` | `1.92 s` | `100.0%` |
-| `s3a_dynamic_hvdc_bess_deg20` | Dynamic (`600 MW`) | Yes (`c_deg = 20`) | `ok / optimal` | `0.83 s` | `1.97 s` | `100.0%` |
-| `s3b_dynamic_hvdc_bess_deg0` | Dynamic (`600 MW`) | Yes (`c_deg = 0`) | `ok / optimal` | `0.84 s` | `2.02 s` | `100.0%` |
-| `s4_gb300_no_bess` | Dynamic (`300 MW`) | No | `ok / optimal` | `0.68 s` | `1.99 s` | `100.0%` |
-| `s4_gb300_bess_deg20` | Dynamic (`300 MW`) | Yes (`c_deg = 20`) | `ok / optimal` | `0.84 s` | `1.98 s` | `100.0%` |
-| `s4_gb0_no_bess` | Dynamic (`0 MW` split) | No | `ok / optimal` | `0.69 s` | `1.97 s` | `100.0%` |
-| `s4_gb0_bess_deg20` | Dynamic (`0 MW` split) | Yes (`c_deg = 20`) | `ok / optimal` | `0.84 s` | `2.00 s` | `100.0%` |
+| `s1_rigid_hvdc_baseline` | Rigid 2025 actual (`600 MW`) | No | `ok / optimal` | `0.7948 s` | `1.9621 s` | `100.0%` |
+| `s2_dynamic_hvdc_valve` | Dynamic (`600 MW`) | No | `ok / optimal` | `0.6831 s` | `1.9499 s` | `100.0%` |
+| `s3a_dynamic_hvdc_bess_deg20` | Dynamic (`600 MW`) | Yes (`c_deg = 20`) | `ok / optimal` | `0.8305 s` | `2.0636 s` | `100.0%` |
+| `s3b_dynamic_hvdc_bess_deg0` | Dynamic (`600 MW`) | Yes (`c_deg = 0`) | `ok / optimal` | `0.8416 s` | `1.9921 s` | `100.0%` |
+| `s4_gb300_no_bess` | Dynamic (`300 MW`) | No | `ok / optimal` | `0.6932 s` | `2.0030 s` | `100.0%` |
+| `s4_gb300_bess_deg20` | Dynamic (`300 MW`) | Yes (`c_deg = 20`) | `ok / optimal` | `0.8332 s` | `2.0038 s` | `100.0%` |
+| `s4_gb0_no_bess` | Dynamic (`0 MW` split) | No | `ok / optimal` | `0.6953 s` | `1.9595 s` | `100.0%` |
+| `s4_gb0_bess_deg20` | Dynamic (`0 MW` split) | Yes (`c_deg = 20`) | `ok / optimal` | `0.8438 s` | `2.0138 s` | `100.0%` |
 
-*(Per-scenario timing values above are rounded from `kpis_summary.json`; exact sums below match the JSON totals.)*
+*(Per-scenario timing values above are rounded to 4 decimals directly from `data/processed/kpis_summary.json`; exact sums match `mode_b_total_opt_time_s` and `mode_b_total_pf_time_s` below.)*
 
 - **End-to-end runtime (`python -m dk_grid.pipeline`, warm zero-HTTP reuse):**
-  - Mode B (`8` × `168 h` N-1 SCLOPF + Dual-Slack AC PF): **`25.1732 s` wall** (`mode_b_total_opt_time_s = 6.2352 s`, `mode_b_total_pf_time_s = 15.8995 s`)
-  - Mode A (`99` single-hour Peak Stress Hour HVDC sweeps + AC PF via template `.copy()`): **`45.3124 s` wall**
-  - Full pipeline total (incl. Parquet/JSON serialization & fixed-point sizing): **`71.1433 s`**
+  - Mode B (`8` × `168 h` N-1 SCLOPF + Dual-Slack AC PF): **`25.2391 s` wall** (`mode_b_total_opt_time_s = 6.2154 s`, `mode_b_total_pf_time_s = 15.9478 s`)
+  - Mode A (`99` single-hour Peak Stress Hour HVDC sweeps + AC PF via template `.copy()`): **`45.6088 s` wall**
+  - Full pipeline total (incl. Parquet/JSON serialization & fixed-point sizing): **`71.4978 s`**
 - **Runtime physical assertions (enforced in `dispatch.py` & `tests/test_pipeline_outputs.py`):**
   - Simultaneous HVDC loop flow `max(min(p_12, p_21))`: **`0.0 MW`** (`< 1e-4 MW`)
   - HVDC efficiency error `|p_1/p_0 + 0.975|`: **`<= 1.11e-16`** (`< 1e-4`)
   - Simultaneous BESS store/dispatch: **`0.0 MW`** (`< 1e-4 MW`)
   - BESS cyclic SOC wrap error: **`<= 1.42e-14 MWh`** (`< 1e-4 MWh`)
-  - Cost decomposition vs HiGHS objective: exact match within floating-point rounding (`<= 1.86e-9 EUR` hourly-sum parity across all `8` scenarios)
+  - Cost decomposition vs HiGHS objective: exact match (`< 1e-2 EUR` asserted in `tests/test_pipeline_outputs.py`; measured hourly-sum parity residual `<= 1.86e-9 EUR` across all `8` scenarios)
   - Software stack: `PyPSA 1.2.4`, `HiGHS 1.16.1`, `pandas 2.3.3`
 
 ## 4. H2 Post-Dispatch Unclipped Imbalance Ledger

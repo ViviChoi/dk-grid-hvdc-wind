@@ -17,7 +17,7 @@ Denominator notes: `Curt (%)` divides by total available wind (`491,182.95 MWh` 
 | `s4_gb0_no_bess` | `14,560,990` | `14,560,990` | `0` | `64,272.1` | `13.09%` | `0.00%` | `0.0` | `0.0` / `0.00` | `76.28%` | `92.94%` | `34.15%` |
 | `s4_gb0_bess_deg20` | `14,415,368` | `14,372,104` | `43,264` | `63,342.0` | `12.90%` | `0.00%` | `0.0` | `2,163.2` / `7.21` | `76.28%` | `92.94%` | `34.21%` |
 
-*(HVDC wheeling cost `<= 539 EUR` omitted from columns above for readability; exact sum equals `total_cost_eur` to `<= 1.86e-9 EUR`. Strict nesting holds: `S3b <= S3a <= S2 <= S1`, `0 MW >= 300 MW >= 600 MW`, `BESS <= no-BESS`.)*
+*(HVDC wheeling cost `<= 539 EUR` omitted from columns above for readability; exact sum matches HiGHS objective `< 1e-2 EUR` asserted in `tests/test_pipeline_outputs.py` and `<= 1.86e-9 EUR` measured. Strict nesting holds: `S3b <= S3a <= S2 <= S1`, `0 MW >= 300 MW >= 600 MW`, `BESS <= no-BESS`.)*
 
 ## 2. Formal H1–H4 Hypothesis Verdicts
 
@@ -72,7 +72,7 @@ Denominator notes: `Curt (%)` divides by total available wind (`491,182.95 MWh` 
     | `PQ` (remaining `7` LV buses/island) | LV (`0.208 / 14 kV`) | **`14,158`** | `1.010–1.078 p.u.` | Pulled upward by adjacent `b5=1.07` & `b7=1.09` PV buses |
     | **Total** | All `28` buses | **`22,222`** | `1.002–1.090 p.u.` | `2,688 + 0 + 0 + 5,376 + 14,158 = 22,222` exact |
 
-  - Verdict is strictly **`MIXED`**: Dual-Slack AC PF is numerically rock-solid, yet relying solely on linear DC OPF misses up to `37.91%` reactive-power branch loading gaps and `3` post-contingency residual AC overloads up to `102.74%`.
+  - Verdict is strictly **`MIXED`**: Dual-Slack AC PF is numerically rock-solid, yet relying solely on linear DC OPF misses reactive-power loading gaps up to **`37.91%`** (`30.53%` lines, `37.91%` trafos) and `3` post-contingency residual AC overloads up to `102.74%`.
 
 ## 3. Mode A — 99-Point Peak Wind Stress Hour HVDC Valve & Outage Lab
 
@@ -87,7 +87,7 @@ Evaluated at **`hour_idx = 29` — `2025-06-24 05:00` DK** (`DK1`: `3,842.55 MW`
 | Rank & Archetype | Date | Key Storm Signals | `S1` → `S2` → `S3a` Cost (EUR) | `S1` → `S2` → `S3a` Curt (MWh) | `S3a` BESS Dis (MWh) |
 |---|---|---|---|---|---:|
 | **1. Peak Wind & Westward Transit** | `2025-06-24` | DK1 `181.8%` pen, GB `-578` to `-60 MW`, `14 h` neg imb | `624,847 → 489,908 → 469,520` | `20,012 → 15,535 → 15,234` | `276.6` |
-| **2. Deepest Negative Imbalance** | `2025-06-29` | Min imb **`-825.85 EUR/MWh`**, `15 h` neg imb, GB `-588..+193 MW` | `523,179 → 119,566 → 119,567` | `22,680 → 14,291 → 13,963` | `0.0` *(charged `325.4 MWh` cyclic wrap)* |
+| **2. Deepest Negative Imbalance** | `2025-06-29` | Min imb **`-825.85 EUR/MWh`**, `15 h` neg imb, GB `-588..+193 MW` | `523,179 → 119,566 → 119,567` | `22,680 → 14,291 → 13,963` | `0.0` *(charged `325.4 MWh`; `-328.2 MWh` curt vs `S2`)* |
 | **3. Peak Eastward GB & Tight Load** | `2025-06-26` | GB peak **`+592 MW`**, `DK1` pen `40.5%`, load `4,976 MW` | `8,151,465 → 8,066,614 → 8,061,556` | `0 → 0 → 0` | `305.0` |
 
 ## 5. `data/processed/` Artifact Inventory (Fixed-Point Byte-Exact)
@@ -99,14 +99,14 @@ Evaluated at **`hour_idx = 29` — `2025-06-24 05:00` DK** (`DK1`: `3,842.55 MW`
 | `mode_a_topology_edges.parquet` | `97,032` |
 | `hourly_dispatch_168h.parquet` | `90,173` |
 | `scenario_summary.parquet` | `53,420` |
-| `kpis_summary.json` | `45,675` |
+| `kpis_summary.json` | `46,036` |
 | `dk_storm_week_2025.parquet` | `40,194` |
 | `mode_a_topology_nodes.parquet` | `31,592` |
 | `mode_a_hvdc_valve_sweep.parquet` | `20,629` |
 | `great_belt_contingency.parquet` | `17,938` |
 | `ac_bus_voltage_summary.parquet` | `10,751` |
-| `hypotheses_verdicts.parquet` | `10,270` |
-| **Total (`12` files, hard ceiling `10,485,760` B / `10 MiB`)** | **`1,341,224` B (`1.28 MiB`)** |
+| `hypotheses_verdicts.parquet` | `10,292` |
+| **Total (`12` files, hard ceiling `10,485,760` B / `10 MiB`)** | **`1,341,607` B (`1.28 MiB`)** |
 
 ## 6. Danish / Nordic TSO Reality Limits
 

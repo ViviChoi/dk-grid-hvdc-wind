@@ -89,6 +89,8 @@ def test_float64_filter_keys_and_contingency_schema() -> None:
         assert col in cont.columns
     assert float(cont["dk1_thermal_mwh"].min()) > 0.0
     assert float(cont["dk2_thermal_mwh"].min()) > 0.0
+    assert bool((cont.loc[~cont["bess_enabled"], "bess_shock_buffering_pct"] == 0.0).all())
+    assert float(cont.loc[(cont["gb_capacity_mw"] == 0.0) & (cont["bess_enabled"]), "bess_shock_buffering_pct"].iloc[0]) > 10.0
 
     for fname in (
         "mode_a_hvdc_valve_sweep.parquet",
@@ -139,17 +141,28 @@ def test_monotonicity_physics_convergence_and_hourly_parity(kpis: dict[str, Any]
     assert bool(audit["ac_pf_converged"].all())
     assert bool(sweep["ac_pf_converged"].all())
 
-    # Exact hourly-to-summary sum parity across cost, curtailment, BESS discharge & HVDC losses.
+    # Exact hourly-to-summary sum parity across cost, curtailment, BESS, HVDC & available wind.
     for sid, row in summary.iterrows():
         sub = hourly.loc[hourly["scenario_id"] == sid]
         assert len(sub) == 168
         assert float(sub["hourly_system_cost_eur"].sum()) == pytest.approx(
-            float(row["total_cost_eur"]), rel=1e-9, abs=1e-4
+            float(row["total_cost_eur"]), rel=0.0, abs=1e-2
         )
         curt_sum = float(sub["dk1_wind_curtail_mw"].sum() + sub["dk2_wind_curtail_mw"].sum())
         assert curt_sum == pytest.approx(float(row["total_curtailment_mwh"]), rel=1e-9, abs=1e-6)
-        bess_sum = float(sub["dk1_bess_discharge_mw"].sum() + sub["dk2_bess_discharge_mw"].sum())
-        assert bess_sum == pytest.approx(float(row["total_bess_discharge_mwh"]), rel=1e-9, abs=1e-6)
+        bess_dis_sum = float(sub["dk1_bess_discharge_mw"].sum() + sub["dk2_bess_discharge_mw"].sum())
+        assert bess_dis_sum == pytest.approx(float(row["total_bess_discharge_mwh"]), rel=1e-9, abs=1e-6)
+        bess_ch_sum = float(sub["dk1_bess_charge_mw"].sum() + sub["dk2_bess_charge_mw"].sum())
+        assert bess_ch_sum == pytest.approx(float(row["total_bess_charge_mwh"]), rel=1e-9, abs=1e-6)
+        assert float(sub["gb_net_flow_mw"].abs().sum()) == pytest.approx(
+            float(row["gb_throughput_mwh"]), rel=1e-9, abs=1e-6
+        )
+        assert float(sub["dk1_wind_avail_mw"].sum()) == pytest.approx(
+            float(row["dk1_wind_avail_mwh"]), rel=1e-9, abs=1e-6
+        )
+        assert float(sub["dk2_wind_avail_mw"].sum()) == pytest.approx(
+            float(row["dk2_wind_avail_mwh"]), rel=1e-9, abs=1e-6
+        )
         assert float(sub["gb_loss_mw"].sum()) == pytest.approx(
             float(row["gb_loss_mwh"]), rel=1e-9, abs=1e-6
         )
@@ -174,9 +187,11 @@ def test_monotonicity_physics_convergence_and_hourly_parity(kpis: dict[str, Any]
     )
     h4 = kpis["h4_ac_audit"]
     assert h4["total_overvoltage_bus_hours_hv_pq"] == 0
+    assert h4["total_overvoltage_bus_hours_hv_pv"] == 0
     assert h4["total_overvoltage_bus_hours_hv_slack"] == 2688
     assert (
         h4["total_overvoltage_bus_hours_hv_slack"]
+        + h4["total_overvoltage_bus_hours_hv_pv"]
         + h4["total_overvoltage_bus_hours_hv_pq"]
         + h4["total_overvoltage_bus_hours_lv_pv"]
         + h4["total_overvoltage_bus_hours_lv_pq"]
@@ -194,13 +209,18 @@ def test_hypotheses_and_extreme_days_schema(kpis: dict[str, Any]) -> None:
         assert col in hyp_df.columns
         assert bool((hyp_df[col].astype(str).str.len() > 0).all())
     assert kpis["hypotheses"] == hyp_df.to_dict(orient="records")
+    h4_row = hyp_df.loc[hyp_df["hypothesis_id"] == "H4"].iloc[0]
+    assert "~30%" not in str(h4_row["summary"])
+    assert "37.91%" in str(h4_row["summary"])
 
     days = kpis["extreme_days"]
     assert len(days) == 3
     dates = [d["date"] for d in days]
     assert len(set(dates)) == 3
-    for d in dates:
-        assert "2025-06-23" <= d <= "2025-06-29"
+    for d in days:
+        assert "2025-06-23" <= d["date"] <= "2025-06-29"
+        assert "s3a_bess_charge_mwh" in d
+        assert "curtailment_saved_bess_mwh" in d
 
     # Mode A degeneracy note accurately reflects real LP-basis reversal diagnostics.
     note = kpis["metadata"]["mode_a_degeneracy_note"].lower()

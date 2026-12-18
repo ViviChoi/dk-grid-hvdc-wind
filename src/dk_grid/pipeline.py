@@ -153,7 +153,11 @@ def _build_great_belt_contingency_table(
         bess_cost_at_cap = float(by_cap_bess[cap]["total_cost_eur"])
         bess_saving = no_bess_cost_at_cap - bess_cost_at_cap
         shock_vs_600 = no_bess_cost_at_cap - base_no_cost
-        shock_buf_pct = (100.0 * bess_saving / shock_vs_600) if shock_vs_600 > 1e-6 else 0.0
+        shock_buf_pct = (
+            (100.0 * bess_saving / shock_vs_600)
+            if (bess_on and shock_vs_600 > 1e-6)
+            else 0.0
+        )
 
         cost_delta_vs_600 = cost - base_no_cost
         curt_delta_vs_600 = curt - base_no_curt
@@ -526,8 +530,10 @@ def _evaluate_hypotheses(
             ),
             "summary": (
                 "MIXED verdict: Dual-Slack AC PF is 100% numerically reliable and intact SCLOPF keeps N-0 AC "
-                "branches within rating, yet linear DC approximations miss reactive-power loading gaps up to ~30% "
-                "and post-contingency AC overloads slightly above 100%, confirming AC auditing is essential."
+                f"branches within rating, yet linear DC approximations miss reactive-power loading gaps up to "
+                f"{max_gap:.2f}% ({float(h4_audit['max_ac_minus_dc_line_gap_pct']):.2f}% lines, "
+                f"{float(h4_audit['max_ac_minus_dc_trafo_gap_pct']):.2f}% trafos) and post-contingency AC "
+                "overloads slightly above 100%, confirming AC auditing is essential."
             ),
             "caveat": (
                 "Native IEEE-14 generator voltage setpoints exceed 1.05 p.u. by specification (not wind-driven "
@@ -586,15 +592,19 @@ def _build_extreme_days(hourly_df: pd.DataFrame) -> list[dict[str, Any]]:
         s3a_cost_eur=("hourly_system_cost_eur", "sum"),
         s3a_dk1_curt_mwh=("dk1_wind_curtail_mw", "sum"),
         s3a_dk2_curt_mwh=("dk2_wind_curtail_mw", "sum"),
+        s3a_bess_dk1_ch_mwh=("dk1_bess_charge_mw", "sum"),
+        s3a_bess_dk2_ch_mwh=("dk2_bess_charge_mw", "sum"),
         s3a_bess_dk1_dis_mwh=("dk1_bess_discharge_mw", "sum"),
         s3a_bess_dk2_dis_mwh=("dk2_bess_discharge_mw", "sum"),
     )
     d3["s3a_curtailment_mwh"] = d3["s3a_dk1_curt_mwh"] + d3["s3a_dk2_curt_mwh"]
+    d3["s3a_bess_charge_mwh"] = d3["s3a_bess_dk1_ch_mwh"] + d3["s3a_bess_dk2_ch_mwh"]
     d3["s3a_bess_discharge_mwh"] = d3["s3a_bess_dk1_dis_mwh"] + d3["s3a_bess_dk2_dis_mwh"]
 
     days = d1.merge(d2[["date", "s2_cost_eur", "s2_curtailment_mwh", "max_ac_line_loading_pct_s2"]], on="date").merge(
-        d3[["date", "s3a_cost_eur", "s3a_curtailment_mwh", "s3a_bess_discharge_mwh"]], on="date"
+        d3[["date", "s3a_cost_eur", "s3a_curtailment_mwh", "s3a_bess_charge_mwh", "s3a_bess_discharge_mwh"]], on="date"
     )
+    days["curtailment_saved_bess_mwh"] = days["s2_curtailment_mwh"] - days["s3a_curtailment_mwh"]
 
     used: set[str] = set()
 
@@ -639,8 +649,9 @@ def _build_extreme_days(hourly_df: pd.DataFrame) -> list[dict[str, Any]]:
                 else (
                     f"Daily cost fell from {float(r_neg['s1_cost_eur']):,.0f} EUR (S1) to "
                     f"{float(r_neg['s3a_cost_eur']):,.0f} EUR (S3a) via flexible HVDC routing, while BESS "
-                    f"stored {float(r_neg['s2_curtailment_mwh']) - float(r_neg['s3a_curtailment_mwh']):,.1f} MWh "
-                    "of surplus wind for cyclic carryover across the storm week (0.0 MWh same-day discharge)."
+                    f"charged {float(r_neg['s3a_bess_charge_mwh']):,.1f} MWh for cyclic carryover across the "
+                    f"storm week ({float(r_neg['curtailment_saved_bess_mwh']):,.1f} MWh curtailment reduction "
+                    "vs S2 incl. HVDC re-routing; 0.0 MWh same-day discharge)."
                 )
             ),
         ),
@@ -685,7 +696,9 @@ def _build_extreme_days(hourly_df: pd.DataFrame) -> list[dict[str, Any]]:
                 "s1_curtailment_mwh": round(float(row["s1_curtailment_mwh"]), 2),
                 "s2_curtailment_mwh": round(float(row["s2_curtailment_mwh"]), 2),
                 "s3a_curtailment_mwh": round(float(row["s3a_curtailment_mwh"]), 2),
+                "s3a_bess_charge_mwh": round(float(row["s3a_bess_charge_mwh"]), 2),
                 "s3a_bess_discharge_mwh": round(float(row["s3a_bess_discharge_mwh"]), 2),
+                "curtailment_saved_bess_mwh": round(float(row["curtailment_saved_bess_mwh"]), 2),
                 "max_ac_line_loading_pct_s1": round(float(row["max_ac_line_loading_pct_s1"]), 2),
                 "max_ac_line_loading_pct_s2": round(float(row["max_ac_line_loading_pct_s2"]), 2),
                 "takeaway": takeaway,
@@ -705,7 +718,6 @@ def _collect_processed_sizes(proc_dir: Path) -> dict[str, int]:
 
 def _write_kpis_fixed_point(payload: dict[str, Any], target: Path, proc_dir: Path) -> dict[str, int]:
     """Write ``kpis_summary.json`` atomically until embedded sizes equal exact on-disk ``st_size``."""
-    prev_sizes: dict[str, int] | None = None
     for _ in range(10):
         # Measure all current artifacts; seed placeholder size for target on iteration 0.
         sizes = _collect_processed_sizes(proc_dir)
@@ -715,13 +727,6 @@ def _write_kpis_fixed_point(payload: dict[str, Any], target: Path, proc_dir: Pat
         _atomic_write_json(payload, target, proc_dir)
 
         actual = _collect_processed_sizes(proc_dir)
-        if prev_sizes is not None and actual == payload["artifact_sizes_bytes"]:
-            total = int(sum(actual.values()))
-            if total >= MAX_TOTAL_PROCESSED_BYTES:
-                raise RuntimeError(
-                    f"data/processed/ exceeds 10 MiB budget: {total} >= {MAX_TOTAL_PROCESSED_BYTES}"
-                )
-            return actual
         if actual == payload["artifact_sizes_bytes"]:
             total = int(sum(actual.values()))
             if total >= MAX_TOTAL_PROCESSED_BYTES:
@@ -729,7 +734,6 @@ def _write_kpis_fixed_point(payload: dict[str, Any], target: Path, proc_dir: Pat
                     f"data/processed/ exceeds 10 MiB budget: {total} >= {MAX_TOTAL_PROCESSED_BYTES}"
                 )
             return actual
-        prev_sizes = actual
     raise RuntimeError("Failed to reach fixed-point byte size for kpis_summary.json")
 
 
@@ -737,6 +741,11 @@ def _validate_no_nans(name: str, df: pd.DataFrame) -> None:
     nulls = int(df.isna().sum().sum())
     if nulls != 0:
         raise RuntimeError(f"Output parquet {name} contains {nulls} NaN values")
+    num_df = df.select_dtypes(include=[np.number])
+    if not num_df.empty:
+        non_finite = int((~np.isfinite(num_df.to_numpy(dtype=np.float64))).sum())
+        if non_finite != 0:
+            raise RuntimeError(f"Output parquet {name} contains {non_finite} non-finite numeric values")
 
 
 def run_full_pipeline(
@@ -788,6 +797,9 @@ def run_full_pipeline(
     hv_slack_buses_df = bus_voltage_df.loc[
         (bus_voltage_df["bus_type"] == "Slack") & (bus_voltage_df["v_nom_kv"] >= 100.0)
     ]
+    hv_pv_buses_df = bus_voltage_df.loc[
+        (bus_voltage_df["bus_type"] == "PV") & (bus_voltage_df["v_nom_kv"] >= 100.0)
+    ]
     lv_pv_buses_df = bus_voltage_df.loc[
         (bus_voltage_df["bus_type"] == "PV") & (bus_voltage_df["v_nom_kv"] < 100.0)
     ]
@@ -812,6 +824,7 @@ def run_full_pipeline(
         "total_overvoltage_bus_hours_pq": int(summary_df["ac_overvoltage_bus_hours_pq"].sum()),
         "total_overvoltage_bus_hours_hv": int(summary_df["ac_overvoltage_bus_hours_hv"].sum()),
         "total_overvoltage_bus_hours_hv_slack": int(hv_slack_buses_df["overvoltage_hours_gt_105"].sum()),
+        "total_overvoltage_bus_hours_hv_pv": int(hv_pv_buses_df["overvoltage_hours_gt_105"].sum()),
         "total_overvoltage_bus_hours_hv_pq": int(hv_pq_buses_df["overvoltage_hours_gt_105"].sum()),
         "total_overvoltage_bus_hours_lv_pv": int(lv_pv_buses_df["overvoltage_hours_gt_105"].sum()),
         "total_overvoltage_bus_hours_lv_pq": int(lv_pq_buses_df["overvoltage_hours_gt_105"].sum()),
