@@ -30,3 +30,14 @@
 ## ADR-005: Dual Dependency Isolation (`requirements.txt` vs `requirements-pipeline.txt`)
 - **Context:** Cloud Streamlit deployment must stay lightweight and avoid heavy solver/C++ wheels (`pypsa`, `pandapower`, `highspy`, `scipy`).
 - **Decision:** Keep `pyproject.toml` `dependencies = []`, root `requirements.txt` restricted strictly to 5 exact-pinned web packages (`numpy==2.4.6`, `pandas==2.3.3`, `plotly==7.2.0`, `pyarrow==26.0.1`, `streamlit==1.68.0`) enforced by `make check-app-env`, and pin the 8 offline grid/solver/test packages separately in `requirements-pipeline.txt`.
+
+## ADR-006: Empirical Great Belt Transit Correlation, Sending-End >600 MW Metering & Storm-Week Scoring
+- **Context:** Full-year 2025 ingestion (`8,760` hours, `0` NaNs) produced three notable empirical observations:
+  1. `corr(gb_flow_mw, dk1_wind_mw - dk1_load_mw) = -0.2884` (negative despite the brief expecting positive correlation with DK1 wind surplus).
+  2. `10` hourly records exceed `600 MW` on the sending side (peak `+607.90 MW` sending from DK1, `+597.10 MW` received in DK2, `10.80 MW` / `1.78%` loss).
+  3. The `2025-03-04 12:00` imbalance cutover overlaps `1` `RegulatingBalancePowerdata` row (`PT1H`) and `3` `ImbalancePrice` rows (`PT15M`).
+- **Verification & Decision:**
+  - **Do NOT flip `gb_flow_mw`.** First-principles energy balance across `ProductionConsumptionSettlement` (`n = 17,616` rows) proves `+ = import` (`median |gen + ex - load| = 1.415 MWh` vs `1,369.901 MWh` if flipped). Anti-sign match is `100.00%` (`n = 8,207`), physical loss sign (`DK1 + DK2 <= 0`) is `100.00%` (`mean 1.597%`, `p95 2.368%`), and DA price-spread correlation is **positive** (`+0.2580` overall, `+0.3744` when `|DK2_DA - DK1_DA| > 1 EUR/MWh`; mean `+104.43 MW` when DK2 pricier by `>10 EUR/MWh`, `-295.75 MW` when DK1 pricier by `>10 EUR/MWh`). The negative wind-surplus correlation reflects genuine Continental/UK/Nordic transit physics: during high-wind hours like `2025-06-24 05:00`, DK1 imports from DK2/SE and exports heavily to GB (`Viking Link`, `~1,454 MW`), NO, and NL.
+  - Keep Great Belt bounds validation at `[-650, +650] MW` to accommodate real sending-end loss headroom above the `600 MW` nominal commercial rating; our PyPSA Link stays rated at `p_nom = 600 MW` (`efficiency = 0.975`) per benchmark spec.
+  - Retain observation-weighted `25% / 75%` stitching (`stitched_25_75`) at `2025-03-04 12:00` and document the non-DST 168h Storm-Week formula (`0.35` wind surplus, `0.25` negative price hours, `0.15` imbalance `p95-p05` spread, `0.25` Great Belt utilization/high-flow fraction), which deterministically selects `2025-06-23 .. 2025-06-29` (`score = 0.7022`, peak hour `2025-06-24 05:00`).
+  - Store processed Parquets using `zstd` compression with `0.01 MW/%` and `0.0001 EUR/MWh` rounding (additive sums recomputed post-rounding) so `dk_year_2025_hourly.parquet` is `822,242` bytes (`< 1 MB`) and total `data/processed/` is `862,436` bytes (`< 2 MB`).
