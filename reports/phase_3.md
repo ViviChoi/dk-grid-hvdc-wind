@@ -56,7 +56,7 @@ Note: IEEE-14 transformers are lossless (`r = 0`), causing PyPSA's informational
   - HVDC efficiency error `|p_1/p_0 + 0.975|`: **`<= 1.11e-16`** (`< 1e-4`)
   - Simultaneous BESS store/dispatch: **`0.0 MW`** (`< 1e-4 MW`)
   - BESS cyclic SOC wrap error: **`<= 1.42e-14 MWh`** (`< 1e-4 MWh`)
-  - Cost decomposition vs HiGHS objective: exact match (`< 1e-2 EUR` asserted in `tests/test_pipeline_outputs.py`; measured hourly-sum parity residual `<= 1.86e-9 EUR` across all `8` scenarios)
+  - Cost decomposition vs HiGHS objective: exact match (`< 1e-2 EUR` asserted in `tests/test_pipeline_outputs.py`; measured hourly-sum parity residual `< 2e-9 EUR` across all `8` scenarios)
   - Software stack: `PyPSA 1.2.4`, `HiGHS 1.16.1`, `pandas 2.3.3`
 
 ## 4. H2 Post-Dispatch Unclipped Imbalance Ledger

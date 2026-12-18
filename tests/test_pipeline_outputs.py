@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from dk_grid.config import REPO_ROOT
-from dk_grid.pipeline import MAX_TOTAL_PROCESSED_BYTES, _atomic_write_json
+from dk_grid.pipeline import MAX_TOTAL_PROCESSED_BYTES, _atomic_write_json, run_full_pipeline
 
 PROC_DIR = REPO_ROOT / "data" / "processed"
 EXPECTED_PARQUETS: dict[str, int] = {
@@ -268,3 +270,26 @@ def test_zero_local_user_home_paths_in_tracked_deliverables() -> None:
         if forbidden in text:
             leaks.append(str(path.relative_to(REPO_ROOT)))
     assert leaks == [], f"Found hardcoded local home paths in: {leaks}"
+
+
+def test_run_full_pipeline_forwards_processed_dir() -> None:
+    target = REPO_ROOT / ".tmp_test_proc_forward"
+    captured: dict[str, Any] = {}
+
+    class _StopAfterData(RuntimeError):
+        pass
+
+    def _fake_run_data_pipeline(*, refresh: bool = False, processed_dir: Path | None = None) -> dict[str, Any]:
+        captured["refresh"] = refresh
+        captured["processed_dir"] = processed_dir
+        raise _StopAfterData
+
+    try:
+        with patch("dk_grid.pipeline.run_data_pipeline", side_effect=_fake_run_data_pipeline):
+            with pytest.raises(_StopAfterData):
+                run_full_pipeline(rebuild_data=True, processed_dir=target)
+    finally:
+        shutil.rmtree(target, ignore_errors=True)
+
+    assert captured["refresh"] is True
+    assert captured["processed_dir"] == target.resolve()

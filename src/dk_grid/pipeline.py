@@ -529,7 +529,7 @@ def _evaluate_hypotheses(
                 ">1.05 p.u. bus-hours are LV PV buses (b5 = 1.07, b7 = 1.09 p.u.) and their adjacent LV PQ buses."
             ),
             "summary": (
-                "MIXED verdict: Dual-Slack AC PF is 100% numerically reliable and intact SCLOPF keeps N-0 AC "
+                f"{h4_verdict} verdict: Dual-Slack AC PF is 100% numerically reliable and intact SCLOPF keeps N-0 AC "
                 f"branches within rating, yet linear DC approximations miss reactive-power loading gaps up to "
                 f"{max_gap:.2f}% ({float(h4_audit['max_ac_minus_dc_line_gap_pct']):.2f}% lines, "
                 f"{float(h4_audit['max_ac_minus_dc_trafo_gap_pct']):.2f}% trafos) and post-contingency AC "
@@ -763,7 +763,7 @@ def run_full_pipeline(
     storm_path = safe_proc / "dk_storm_week_2025.parquet"
     data_rebuilt = False
     if rebuild_data or not year_path.exists() or not storm_path.exists():
-        run_data_pipeline(refresh=rebuild_data)
+        run_data_pipeline(refresh=rebuild_data, processed_dir=safe_proc)
         data_rebuilt = True
 
     storm_df = load_storm_week(storm_path)

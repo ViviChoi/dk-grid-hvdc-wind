@@ -17,7 +17,7 @@ Denominator notes: `Curt (%)` divides by total available wind (`491,182.95 MWh` 
 | `s4_gb0_no_bess` | `14,560,990` | `14,560,990` | `0` | `64,272.1` | `13.09%` | `0.00%` | `0.0` | `0.0` / `0.00` | `76.28%` | `92.94%` | `34.15%` |
 | `s4_gb0_bess_deg20` | `14,415,368` | `14,372,104` | `43,264` | `63,342.0` | `12.90%` | `0.00%` | `0.0` | `2,163.2` / `7.21` | `76.28%` | `92.94%` | `34.21%` |
 
-*(HVDC wheeling cost `<= 539 EUR` omitted from columns above for readability; exact sum matches HiGHS objective `< 1e-2 EUR` asserted in `tests/test_pipeline_outputs.py` and `<= 1.86e-9 EUR` measured. Strict nesting holds: `S3b <= S3a <= S2 <= S1`, `0 MW >= 300 MW >= 600 MW`, `BESS <= no-BESS`.)*
+*(HVDC wheeling cost `<= 539 EUR` omitted from columns above for readability; exact sum matches HiGHS objective `< 1e-2 EUR` asserted in `tests/test_pipeline_outputs.py` and `< 2e-9 EUR` measured. Strict nesting holds: `S3b <= S3a <= S2 <= S1`, `0 MW >= 300 MW >= 600 MW`, `BESS <= no-BESS`.)*
 
 ## 2. Formal H1–H4 Hypothesis Verdicts
 

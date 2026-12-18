@@ -42,7 +42,7 @@ Denominators: `Curt (%)` divides by total available storm-week wind (`491,182.95
 | `s4_gb0_no_bess` | `14,560,990` | `14,560,990` | `0` | `64,272.1` | `13.09%` | `0.00%` | `0.0` | `0.0` / `0.00` | `76.28%` | `92.94%` | `34.15%` |
 | `s4_gb0_bess_deg20` | `14,415,368` | `14,372,104` | `43,264` | `63,342.0` | `12.90%` | `0.00%` | `0.0` | `2,163.2` / `7.21` | `76.28%` | `92.94%` | `34.21%` |
 
-*(HVDC wheeling cost `<= 539 EUR` omitted for readability; decomposed hourly sums match HiGHS objectives to `< 1.86e-9 EUR`. Strict cost nesting holds: `S3b <= S3a <= S2 <= S1`, `0 MW >= 300 MW >= 600 MW`, `BESS <= No BESS`. Full precision lives in [`data/processed/kpis_summary.json`](data/processed/kpis_summary.json).)*
+*(HVDC wheeling cost `<= 539 EUR` omitted for readability; decomposed hourly sums match HiGHS objectives to `< 2e-9 EUR`. Strict cost nesting holds: `S3b <= S3a <= S2 <= S1`, `0 MW >= 300 MW >= 600 MW`, `BESS <= No BESS`. Full precision lives in [`data/processed/kpis_summary.json`](data/processed/kpis_summary.json).)*
 
 ### Great Belt Contingency Matrix (`600 → 300 → 0 MW` × Landing BESS)
 
@@ -66,14 +66,14 @@ Denominators: `Curt (%)` divides by total available storm-week wind (`491,182.95
 | **H1** | Dynamic Great Belt HVDC valve cuts storm cost & curtailment | **`PASS`** | **`-10.49%` cost** (`-1,635,226 EUR`) / **`-35.09%` curtailment** (`-27,927.2 MWh`), `S2` vs `S1`; GB util `53.47% → 33.85%` (`600 MW` denom); `0.0 MWh` LS | ADR-006: excludes Viking Link, NO, NL, SE transit flows |
 | **H2** | `20 EUR/MWh` BESS wear hurdle separates high-value arbitrage from curtailment | **`PASS`** | **`1,397.2 MWh` eliminated** (`-44.08%`, `16` zeroed discharge hrs, `6` curt-beats-BESS hrs) @ **`8.47 EUR/MWh`** gross vs **`77.35 EUR/MWh`** avg net retained (`+137,101 EUR` LP; `+117,209 EUR` unclipped imb. net) | Non-negative LP merit order; 168h perfect foresight upper bound |
 | **H3** | Non-linear Great Belt contingency cliff & landing BESS buffering | **`PASS`** | **`5.54×` cost / `26.04×` curtailment cliff** (`0` vs `300 MW` loss); BESS buffers **`128.24%`** (`300 MW`) and **`23.86%`** (`0 MW`); `0.0 MWh` LS | Steady-state hourly LP omits post-trip inertial/FCR reserves |
-| **H4** | Dual-Slack AC PF validates convergence while exposing DC-OPF blind spots | **`MIXED`** | **`100.0%` AC convergence** (`2,688/2,688` + `99/99`); **`0`** Mode B N-0 overloads; **`0`** HV PQ `> 1.05 p.u.` (`1.002–1.040`); **`37.91%` max branch AC–DC gap** (`30.53%` line, `37.91%` trafo); **`3` Mode A residual overloads** (max `102.74%`) | `2,688` HV `> 1.05 p.u.` bus-hrs are IEEE-14 Slack `b0=1.06`; `19,534` LV bus-hrs stem from `b5=1.07`/`b7=1.09` PV setpoints |
+| **H4** | Dual-Slack AC PF validates convergence while exposing DC-OPF blind spots | **`MIXED`** | **`100.0%` AC convergence** (`2,688/2,688` + `99/99`); **`0`** Mode B N-0 overloads; **`0`** HV PQ `> 1.05 p.u.` (`1.002–1.040`); **`37.91%` max branch AC–DC gap** (`30.53%` line, `37.91%` trafo); **`3` Mode A residual overloads** (max `102.74%`) | `2,688` HV `> 1.05 p.u.` bus-hrs are IEEE-14 Slack `b0=1.06`; `19,534` LV bus-hrs (`5,376` LV PV + `14,158` adjacent LV PQ) stem from `b5=1.07`/`b7=1.09` PV setpoints |
 
 ---
 
 ## Remaining 4 Full-Page Cockpit Screenshots
 
 ![Executive Dual-Island Cockpit Home](docs/screenshots/home.png)
-*Page 1 (`home.png`, `1440×2455`): Executive KPI strip with inverse/normal delta semantics, H1–H4 scorecard, core/ablation cost & island-stacked curtailment comparisons, and full 8-scenario table.*
+*Page 1 (`home.png`, `1440×2343`): Executive KPI strip with inverse/normal delta semantics, H1–H4 scorecard, core/ablation cost & island-stacked curtailment comparisons, and full 8-scenario table.*
 
 ![168-Hour Storm Week Dispatch and Curtailment](docs/screenshots/storm_week_dispatch.png)
 *Page 3 (`storm_week_dispatch.png`, `1440×2649`): Synchronized 168h wind/curtailment, bidirectional Great Belt flow vs `±600 MW` limits, nodal BESS SOC, real 2025 DA/imbalance spikes, and H2 wear-hurdle crossover.*
@@ -113,7 +113,7 @@ Because `eta_GB < 1` and `eps_w > 0`, simultaneous counter-flow is strictly subo
 Great Belt landing batteries (`DK1_BESS`: `100 MW / 200 MWh`; `DK2_BESS`: `50 MW / 100 MWh`) apply symmetric one-way efficiency `eta_s = sqrt(0.85) = 0.921954`, degradation cost `c_deg` in `{20, 0} EUR/MWh`, and periodic wrap-around over `T = 168 h`:
 
 ```math
-e_{s,t} = e_{s,t-1} + \eta_s\, p^{\mathrm{ch}}_{s,t} - \frac{p^{\mathrm{dis}}_{s,t}}{\eta_s}, \qquad 0 \le e_{s,t} \le E^{\max}_s, \qquad e_{s,0} = e_{s,T} + \eta_s\, p^{\mathrm{ch}}_{s,0} - \frac{p^{\mathrm{dis}}_{s,0}}{\eta_s}
+e_{s,t} = e_{s,t-1} + \eta_s\, p^{\mathrm{ch}}_{s,t} - \frac{p^{\mathrm{dis}}_{s,t}}{\eta_s} \;(t=2,\dots,T), \qquad 0 \le e_{s,t} \le E^{\max}_s, \qquad e_{s,1} = e_{s,T} + \eta_s\, p^{\mathrm{ch}}_{s,1} - \frac{p^{\mathrm{dis}}_{s,1}}{\eta_s}
 ```
 
 ### 4. Native N-1 Security-Constrained LOPF & Non-Negative Merit Order
@@ -160,7 +160,7 @@ Reproduces the full test suite, precomputed `data/processed/` pipeline (`71.5 s`
 ```bash
 make install          # Install 5 web + 8 offline pipeline pkgs into .venv via uv
 make smoke            # Verify 2-island PyPSA + paired lossy HVDC + Dual-Slack AC PF
-make test             # Run full pytest suite (67 tests, 0 warnings)
+make test             # Run full pytest suite (68 tests, 0 warnings)
 make all              # Re-run Mode B (8x168h) + Mode A (99 pts) -> data/processed/
 make app              # Launch 5-page Streamlit cockpit locally (http://localhost:8501)
 ```
@@ -183,7 +183,7 @@ To verify strict 5-package cloud-runtime isolation (`requirements.txt` contains 
 │       └── 4_System_Operator_Notes.py        # Page 5: Architecture, ADR-006 & 3 Storm Days
 ├── config/eds_schema_verified.yaml           # Locked 2025 Energinet API tables & cutovers
 ├── config.yaml                               # Single source of truth for physics & solver params
-├── data/processed/                           # 12 zstd Parquets + kpis_summary.json (1.28 MiB)
+├── data/processed/                           # 11 zstd Parquets + kpis_summary.json (12 files, 1.28 MiB)
 ├── docs/
 │   ├── DEVIATIONS.md                         # ADR-001 through ADR-007 & API deviations
 │   ├── PROJECT_DIGEST.json                   # Machine-readable KPIs, anchors & checksums (v1.0.0)
@@ -197,7 +197,7 @@ To verify strict 5-package cloud-runtime isolation (`requirements.txt` contains 
 │   ├── data/{eds_client,cleaning}.py         # Hardened EDS client, EUR/DST/cutover cleaning
 │   ├── network/build_dk_dual_island.py       # Single-source pandapower->PyPSA dual-island builder
 │   └── optimization/dispatch.py              # Native N-1 SCLOPF, Mode A lab & AC PF audit
-├── tests/                                    # 67 unit, physics, security, AST & AppTest checks
+├── tests/                                    # 68 unit, physics, security, AST & AppTest checks
 ├── .streamlit/config.toml                    # Nordic TSO light theme & headless config
 ├── Makefile                                  # install, smoke, probe, test, all, app, check-app-env
 ├── pyproject.toml                            # dependencies = [], Python 3.11, -W error warnings

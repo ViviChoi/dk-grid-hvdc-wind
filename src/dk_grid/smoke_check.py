@@ -20,9 +20,6 @@ import yaml
 
 from dk_grid.config import REPO_ROOT, load_config, resolve_within_repo
 from dk_grid.data.eds_client import (
-    ALLOWED_EDS_HOSTS,
-    ASCII_DIGITS_RE,
-    DATASET_NAME_RE,
     MAX_RETRY_AFTER_SECONDS,
     parse_retry_after,
     resolve_allowed_hosts,

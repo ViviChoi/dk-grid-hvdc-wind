@@ -69,6 +69,7 @@
       "base_case": "pandapower.networks.case14",
       "base_mva": 100.0,
       "frequency_hz": 50.0,
+      "case14_effective_frequency_hz": 60.0,
       "dk1_scale": 10.0,
       "dk2_scale": 7.0,
       "dk1_slack_bus_idx": 0,
@@ -1592,9 +1593,9 @@
         "height_px": 2680
       },
       "docs/screenshots/home.png": {
-        "bytes": 613956,
+        "bytes": 609937,
         "width_px": 1440,
-        "height_px": 2455
+        "height_px": 2343
       },
       "docs/screenshots/hvdc_valve_lab.png": {
         "bytes": 437661,
@@ -1649,7 +1650,7 @@
     },
     "pytest_suite": {
       "command": ".venv/bin/pytest -v",
-      "passed": 67,
+      "passed": 68,
       "warnings": 0,
       "warnings_promoted_to_errors": [
         "DeprecationWarning",

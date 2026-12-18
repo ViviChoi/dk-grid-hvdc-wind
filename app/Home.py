@@ -189,15 +189,14 @@ with col_left:
             )
         ]
     )
-    y_min_cost = float((plot_df["total_cost_eur"] / 1e6).min()) * 0.88
-    y_max_cost = float((plot_df["total_cost_eur"] / 1e6).max()) * 1.08
+    y_max_cost = float((plot_df["total_cost_eur"] / 1e6).max()) * 1.12
     utils.apply_plotly_defaults(
         fig_cost,
         height=390,
         title="Total System Cost by Scenario (Million EUR)",
         margin={"l": 56, "r": 20, "t": 78, "b": 60},
     )
-    fig_cost.update_yaxes(title_text="Total Cost (Million EUR)", range=[y_min_cost, y_max_cost], tickformat=".2f")
+    fig_cost.update_yaxes(title_text="Total Cost (Million EUR)", range=[0, y_max_cost], tickformat=".2f")
     fig_cost.update_xaxes(tickfont={"size": 10})
     st.plotly_chart(fig_cost, width="stretch")
 

@@ -15,7 +15,7 @@ All 5 pages were booted cold on localhost (`127.0.0.1:8515`, headless) and inspe
 
 | Screenshot | Dimensions | Size |
 |---|---:|---:|
-| `home.png` | `1440 × 2455` | `600K` |
+| `home.png` | `1440 × 2343` | `596K` |
 | `hvdc_valve_lab.png` | `1440 × 2112` | `427K` |
 | `storm_week_dispatch.png` | `1440 × 2649` | `524K` |
 | `contingency_ac_audit.png` | `1440 × 2680` | `489K` |
