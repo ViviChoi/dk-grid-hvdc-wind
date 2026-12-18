@@ -41,9 +41,13 @@ network:
   dk2_slack_bus_idx: 0
   dk1_gb_bus_idx: 3
   dk2_gb_bus_idx: 3
-  hv_line_s_nom_base_mva: 220.0
-  lv_line_s_nom_base_mva: 60.0
-  trafo_s_nom_base_mva: 80.0
+  hv_line_s_nom_base_mva: 95.0
+  lv_line_s_nom_base_mva: 42.0
+  trafo_s_nom_base_mva: 70.0
+  outage_hv_line_indices:
+    - 2
+    - 3
+    - 5
 
 great_belt_hvdc:
   p_nom_mw: 600.0
@@ -70,6 +74,20 @@ bess:
 optimization:
   solver: "highs"
   storm_week_hours: 168
+  voll_eur_per_mwh: 3000.0
+  slack_min_cost_eur_mwh: 105.0
+  slack_max_cost_eur_mwh: 500.0
+  slack_da_spread_eur_mwh: 35.0
+  da_merit_offsets_dk1:
+    - 2.0
+    - 10.0
+    - 18.0
+    - 26.0
+  da_merit_offsets_dk2:
+    - 4.0
+    - 12.0
+    - 20.0
+    - 28.0
   mode_a_hvdc_sweep_min_mw: -600.0
   mode_a_hvdc_sweep_max_mw: 600.0
   mode_a_hvdc_sweep_step_mw: 100.0
