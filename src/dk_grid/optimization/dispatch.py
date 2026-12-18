@@ -13,6 +13,7 @@ import pypsa
 
 from dk_grid.config import load_config
 from dk_grid.network.build_dk_dual_island import (
+    assert_dual_island_topology,
     build_dk_dual_island_network,
     load_storm_week,
 )
@@ -122,12 +123,18 @@ def run_dual_slack_ac_audit(
     v_norm_lo = float(v_cfg["normal_v_min_pu"])
     v_norm_hi = float(v_cfg["normal_v_max_pu"])
 
+    if getattr(net, "_dk_ac_audit_applied", False):
+        raise RuntimeError(
+            "run_dual_slack_ac_audit() already ran on this network; "
+            "pass a freshly solved network so LP dispatch is not overwritten."
+        )
     if net.generators_t.p.empty or len(net.generators_t.p.columns) == 0:
         raise ValueError("No solved generator dispatch present in net.generators_t.p before AC PF audit")
     if net.links_t.p0.empty or len(net.links_t.p0.columns) == 0:
         raise ValueError("No solved link flows present in net.links_t.p0 before AC PF audit")
 
-    # Capture DC linear flows before n.pf() overwrites lines_t.p0 / transformers_t.p0.
+    # Capture LP dispatch and linear DC flows before n.pf() overwrites them in place.
+    lp_gen_p = net.generators_t.p.copy()
     dc_line_p0 = net.lines_t.p0.copy()
     dc_trafo_p0 = net.transformers_t.p0.copy()
     dc_line_load_pct = (
@@ -142,8 +149,7 @@ def run_dual_slack_ac_audit(
     )
 
     # Fix optimal active injections; Slacks remain free to absorb each island's AC resistive losses.
-    gen_p_set = net.generators_t.p.copy()
-    net.generators_t.p_set = gen_p_set
+    net.generators_t.p_set = lp_gen_p.copy()
     net.links_t.p_set = net.links_t.p0.copy()
     if len(net.storage_units) > 0:
         # Verified PyPSA 1.2.4 convention: positive p_set injects power (discharge - store).
@@ -151,6 +157,7 @@ def run_dual_slack_ac_audit(
             net.storage_units_t.p_dispatch - net.storage_units_t.p_store
         ).copy()
 
+    setattr(net, "_dk_ac_audit_applied", True)
     t0 = time.perf_counter()
     pf_res = net.pf(use_seed=True)
     pf_time_s = time.perf_counter() - t0
@@ -183,12 +190,16 @@ def run_dual_slack_ac_audit(
     )
 
     line_gap_pct = ac_line_load_pct - dc_line_load_pct.reindex(columns=ac_line_load_pct.columns)
+    trafo_gap_pct = ac_trafo_load_pct - dc_trafo_load_pct.reindex(columns=ac_trafo_load_pct.columns)
+    branch_gap_pct = pd.concat([line_gap_pct, trafo_gap_pct], axis=1)
     max_dc_line_pct = float(dc_line_load_pct.max().max()) if not dc_line_load_pct.empty else 0.0
     max_ac_line_pct = float(ac_line_load_pct.max().max()) if not ac_line_load_pct.empty else 0.0
     max_ac_trafo_pct = float(ac_trafo_load_pct.max().max()) if not ac_trafo_load_pct.empty else 0.0
     max_dc_trafo_pct = float(dc_trafo_load_pct.max().max()) if not dc_trafo_load_pct.empty else 0.0
-    max_gap_pct = float(line_gap_pct.max().max()) if not line_gap_pct.empty else 0.0
-    mean_abs_gap_pct = float(line_gap_pct.abs().mean().mean()) if not line_gap_pct.empty else 0.0
+    max_line_gap_pct = float(line_gap_pct.max().max()) if not line_gap_pct.empty else 0.0
+    max_trafo_gap_pct = float(trafo_gap_pct.max().max()) if not trafo_gap_pct.empty else 0.0
+    max_gap_pct = float(branch_gap_pct.max().max()) if not branch_gap_pct.empty else 0.0
+    mean_abs_gap_pct = float(branch_gap_pct.abs().mean().mean()) if not branch_gap_pct.empty else 0.0
 
     worst_line_name = str(ac_line_load_pct.max(axis=0).idxmax()) if not ac_line_load_pct.empty else ""
     dk1_lines = [c for c in ac_line_load_pct.columns if c.startswith("DK1_")]
@@ -198,8 +209,8 @@ def run_dual_slack_ac_audit(
 
     dk1_slack = meta["dk1"]["slack_gen"] if meta else "DK1_G_SLACK"
     dk2_slack = meta["dk2"]["slack_gen"] if meta else "DK2_G_SLACK"
-    dk1_slack_loss = net.generators_t.p[dk1_slack] - gen_p_set[dk1_slack]
-    dk2_slack_loss = net.generators_t.p[dk2_slack] - gen_p_set[dk2_slack]
+    dk1_slack_loss = net.generators_t.p[dk1_slack] - lp_gen_p[dk1_slack]
+    dk2_slack_loss = net.generators_t.p[dk2_slack] - lp_gen_p[dk2_slack]
 
     hourly_audit_df = pd.DataFrame(
         {
@@ -221,10 +232,17 @@ def run_dual_slack_ac_audit(
             "dk2_max_ac_line_loading_pct": (
                 ac_line_load_pct[dk2_lines].max(axis=1).to_numpy(dtype=float) if dk2_lines else 0.0
             ),
+            "max_dc_trafo_loading_pct": (
+                dc_trafo_load_pct.max(axis=1).to_numpy(dtype=float) if not dc_trafo_load_pct.empty else 0.0
+            ),
             "max_ac_trafo_loading_pct": (
                 ac_trafo_load_pct.max(axis=1).to_numpy(dtype=float) if not ac_trafo_load_pct.empty else 0.0
             ),
-            "max_ac_minus_dc_gap_pct": line_gap_pct.max(axis=1).to_numpy(dtype=float),
+            "max_ac_minus_dc_line_gap_pct": line_gap_pct.max(axis=1).to_numpy(dtype=float),
+            "max_ac_minus_dc_trafo_gap_pct": (
+                trafo_gap_pct.max(axis=1).to_numpy(dtype=float) if not trafo_gap_pct.empty else 0.0
+            ),
+            "max_ac_minus_dc_gap_pct": branch_gap_pct.max(axis=1).to_numpy(dtype=float),
             "residual_ac_overload_lines": (ac_line_load_pct > 100.0).sum(axis=1).to_numpy(dtype=int),
             "residual_ac_overload_trafos": (ac_trafo_load_pct > 100.0).sum(axis=1).to_numpy(dtype=int),
             "dk1_ac_loss_mw": dk1_slack_loss.to_numpy(dtype=float),
@@ -267,6 +285,8 @@ def run_dual_slack_ac_audit(
         "dk2_max_ac_line_loading_pct": dk2_max_ac_pct,
         "max_dc_trafo_loading_pct": max_dc_trafo_pct,
         "max_ac_trafo_loading_pct": max_ac_trafo_pct,
+        "max_ac_minus_dc_line_gap_pct": max_line_gap_pct,
+        "max_ac_minus_dc_trafo_gap_pct": max_trafo_gap_pct,
         "max_ac_minus_dc_gap_pct": max_gap_pct,
         "mean_abs_ac_minus_dc_gap_pct": mean_abs_gap_pct,
         "residual_ac_overload_line_hours": int((ac_line_load_pct > 100.0).sum().sum()),
@@ -274,6 +294,7 @@ def run_dual_slack_ac_audit(
         "worst_ac_line": worst_line_name,
         "dk1_ac_loss_mwh": float(dk1_slack_loss.sum()),
         "dk2_ac_loss_mwh": float(dk2_slack_loss.sum()),
+        "lp_gen_p": lp_gen_p,
         "hourly_audit_df": hourly_audit_df,
         "bus_voltage_summary_df": bus_voltage_summary_df,
         "ac_line_load_pct": ac_line_load_pct,
@@ -374,8 +395,8 @@ def _extract_mode_b_results(
     if gb_max_abs > gb_cap + 1e-4:
         raise RuntimeError(f"[{scenario_id}] Net HVDC {gb_max_abs:.4f} MW exceeds {gb_cap:.2f} MW")
 
-    # Save LP optimal generator dispatch BEFORE AC audit updated slack p for resistive losses.
-    gen_p = net.generators_t.p_set.copy()
+    # Use explicitly captured LP generator dispatch returned by run_dual_slack_ac_audit().
+    gen_p = ac_audit["lp_gen_p"]
     min_gen_p = float(gen_p.min().min())
     if min_gen_p < -1e-6:
         raise RuntimeError(f"[{scenario_id}] Negative generator dispatch detected: {min_gen_p:.6f} MW")
@@ -549,11 +570,17 @@ def _extract_mode_b_results(
         "max_ac_line_loading_pct": float(ac_audit["max_ac_line_loading_pct"]),
         "dk1_max_ac_line_loading_pct": float(ac_audit["dk1_max_ac_line_loading_pct"]),
         "dk2_max_ac_line_loading_pct": float(ac_audit["dk2_max_ac_line_loading_pct"]),
+        "max_dc_trafo_loading_pct": float(ac_audit["max_dc_trafo_loading_pct"]),
         "max_ac_trafo_loading_pct": float(ac_audit["max_ac_trafo_loading_pct"]),
+        "max_ac_minus_dc_line_gap_pct": float(ac_audit["max_ac_minus_dc_line_gap_pct"]),
+        "max_ac_minus_dc_trafo_gap_pct": float(ac_audit["max_ac_minus_dc_trafo_gap_pct"]),
         "max_ac_minus_dc_gap_pct": float(ac_audit["max_ac_minus_dc_gap_pct"]),
         "mean_abs_ac_minus_dc_gap_pct": float(ac_audit["mean_abs_ac_minus_dc_gap_pct"]),
         "residual_ac_overload_line_hours": int(ac_audit["residual_ac_overload_line_hours"]),
         "residual_ac_overload_trafo_hours": int(ac_audit["residual_ac_overload_trafo_hours"]),
+        "residual_ac_overload_branch_hours": int(
+            ac_audit["residual_ac_overload_line_hours"] + ac_audit["residual_ac_overload_trafo_hours"]
+        ),
         "worst_ac_line": str(ac_audit["worst_ac_line"]),
         "dk1_ac_loss_mwh": float(ac_audit["dk1_ac_loss_mwh"]),
         "dk2_ac_loss_mwh": float(ac_audit["dk2_ac_loss_mwh"]),
@@ -658,12 +685,15 @@ def run_all_scenarios(
 
     s3a_h = results["s3a_dynamic_hvdc_bess_deg20"]["hourly_df"]
     s3b_h = results["s3b_dynamic_hvdc_bess_deg0"]["hourly_df"]
-    curt_beats_bess_hours = int(
+    wear_eliminated_discharge_hours = int(
         (
             (s3b_h["dk1_bess_discharge_mw"] + s3b_h["dk2_bess_discharge_mw"] > 1e-2)
             & (s3a_h["dk1_bess_discharge_mw"] + s3a_h["dk2_bess_discharge_mw"] <= 1e-2)
         ).sum()
     )
+    s3a_curt_h = s3a_h["dk1_wind_curtail_mw"] + s3a_h["dk2_wind_curtail_mw"]
+    s3b_curt_h = s3b_h["dk1_wind_curtail_mw"] + s3b_h["dk2_wind_curtail_mw"]
+    curt_beats_bess_hours = int(((s3a_curt_h - s3b_curt_h) > 1e-2).sum())
 
     h2_economics: dict[str, Any] = {
         "s2_cost_eur": float(s2_sm["total_cost_eur"]),
@@ -687,6 +717,7 @@ def run_all_scenarios(
         "eliminated_cycles_marginal_value_eur_per_mwh": (
             eliminated_gross_value / eliminated_mwh if eliminated_mwh > 1e-6 else 0.0
         ),
+        "wear_eliminated_discharge_hours": wear_eliminated_discharge_hours,
         "curtailment_beats_bess_hours": curt_beats_bess_hours,
         "s3a_unclipped_imb_revenue_eur": float(s3a_sm["bess_unclipped_imb_revenue_eur"]),
         "s3a_unclipped_imb_net_eur": float(s3a_sm["bess_unclipped_imb_net_eur"]),
@@ -884,7 +915,7 @@ def run_mode_a_hvdc_lab(
             net.links_t.p_max_pu.loc[:, rev] = rev_pu
             if outage_line is not None:
                 net.remove("Line", outage_line)
-                net.determine_network_topology()
+                assert_dual_island_topology(net)
             meta = dict(template_meta)
             meta["gb_capacity_mw"] = gb_cap_mw
             meta["gb_mode"] = "fixed_setpoint"
@@ -899,12 +930,14 @@ def run_mode_a_hvdc_lab(
                 )
 
             ac_audit = run_dual_slack_ac_audit(net, cfg=config, meta=meta)
-            gen_p = net.generators_t.p_set.iloc[0]
+            gen_p = ac_audit["lp_gen_p"].iloc[0]
             w_avail = net.generators_t.p_max_pu[meta["wind_gens"]].iloc[0] * net.generators.loc[meta["wind_gens"], "p_nom"]
             dk1_curt = float((w_avail[meta["dk1_wind_gens"]] - gen_p[meta["dk1_wind_gens"]]).clip(lower=0.0).sum())
             dk2_curt = float((w_avail[meta["dk2_wind_gens"]] - gen_p[meta["dk2_wind_gens"]]).clip(lower=0.0).sum())
             ls_mw = float(gen_p[meta["load_shedding_gens"]].sum())
             ha = ac_audit["hourly_audit_df"].iloc[0]
+            ov_lines = int(ha["residual_ac_overload_lines"])
+            ov_trafos = int(ha["residual_ac_overload_trafos"])
 
             sweep_rows.append(
                 {
@@ -916,8 +949,11 @@ def run_mode_a_hvdc_lab(
                     "dk2_max_ac_loading_pct": float(ha["dk2_max_ac_line_loading_pct"]),
                     "max_ac_loading_pct": float(ha["max_ac_line_loading_pct"]),
                     "max_dc_loading_pct": float(ha["max_dc_line_loading_pct"]),
+                    "max_dc_trafo_loading_pct": float(ha["max_dc_trafo_loading_pct"]),
                     "max_ac_trafo_loading_pct": float(ha["max_ac_trafo_loading_pct"]),
-                    "residual_ac_overloads": int(ha["residual_ac_overload_lines"]),
+                    "residual_ac_overload_lines": ov_lines,
+                    "residual_ac_overload_trafos": ov_trafos,
+                    "residual_ac_overloads": ov_lines + ov_trafos,
                     "v_min_pu": float(ha["v_min_pu"]),
                     "v_max_pu": float(ha["v_max_pu"]),
                     "overvoltage_buses_all": int(ha["overvoltage_buses_all"]),

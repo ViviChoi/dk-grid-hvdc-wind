@@ -15,9 +15,9 @@ from dk_grid.network.build_dk_dual_island import (
     load_storm_week,
 )
 from dk_grid.optimization.dispatch import (
+    run_all_scenarios,
     run_dual_slack_ac_audit,
     run_mode_a_hvdc_lab,
-    solve_scenario,
 )
 
 
@@ -116,49 +116,38 @@ def test_storage_unit_ac_pf_injection_sign_convention(slice_24h: pd.DataFrame, c
 
 
 def test_scenarios_hvdc_bess_monotonicity_and_ac_audit(slice_24h: pd.DataFrame, cfg: dict) -> None:
-    s1 = solve_scenario("s1_rigid_hvdc_baseline", slice_24h, cfg=cfg, gb_mode="rigid_historical", gb_capacity_mw=600.0)
-    s2 = solve_scenario("s2_dynamic_hvdc_valve", slice_24h, cfg=cfg, gb_mode="dynamic", gb_capacity_mw=600.0)
-    s3a = solve_scenario(
-        "s3a_dynamic_hvdc_bess_deg20",
-        slice_24h,
-        cfg=cfg,
-        gb_mode="dynamic",
-        gb_capacity_mw=600.0,
-        add_bess=True,
-        bess_c_deg_eur_mwh=20.0,
-    )
-    s3b = solve_scenario(
-        "s3b_dynamic_hvdc_bess_deg0",
-        slice_24h,
-        cfg=cfg,
-        gb_mode="dynamic",
-        gb_capacity_mw=600.0,
-        add_bess=True,
-        bess_c_deg_eur_mwh=0.0,
-    )
-    s4_300_no = solve_scenario("s4_gb300_no_bess", slice_24h, cfg=cfg, gb_mode="dynamic", gb_capacity_mw=300.0)
-    s4_300_bess = solve_scenario(
-        "s4_gb300_bess_deg20",
-        slice_24h,
-        cfg=cfg,
-        gb_mode="dynamic",
-        gb_capacity_mw=300.0,
-        add_bess=True,
-        bess_c_deg_eur_mwh=20.0,
-    )
-    s4_0_no = solve_scenario("s4_gb0_no_bess", slice_24h, cfg=cfg, gb_mode="dynamic", gb_capacity_mw=0.0)
-    s4_0_bess = solve_scenario(
-        "s4_gb0_bess_deg20",
-        slice_24h,
-        cfg=cfg,
-        gb_mode="dynamic",
-        gb_capacity_mw=0.0,
-        add_bess=True,
-        bess_c_deg_eur_mwh=20.0,
-    )
+    bundle = run_all_scenarios(slice_24h, cfg=cfg)
+    results = bundle["results"]
+    summary_df = bundle["summary_df"]
+    hourly_dispatch_df = bundle["hourly_dispatch_df"]
+    hourly_audit_df = bundle["hourly_audit_df"]
+    h2_econ = bundle["h2_economics"]
 
-    all_res = [s1, s2, s3a, s3b, s4_300_no, s4_300_bess, s4_0_no, s4_0_bess]
-    for r in all_res:
+    assert len(summary_df) == 8
+    assert len(hourly_dispatch_df) == 8 * len(slice_24h)
+    assert len(hourly_audit_df) == 8 * len(slice_24h)
+    assert not summary_df.isna().any().any()
+    assert not hourly_dispatch_df.isna().any().any()
+    assert not hourly_audit_df.isna().any().any()
+    for key in (
+        "wear_eliminated_discharge_hours",
+        "curtailment_beats_bess_hours",
+        "eliminated_cycles_marginal_value_eur_per_mwh",
+        "s3a_unclipped_imb_revenue_eur",
+        "s3a_charge_neg_imb_mwh",
+    ):
+        assert key in h2_econ
+
+    s1 = results["s1_rigid_hvdc_baseline"]
+    s2 = results["s2_dynamic_hvdc_valve"]
+    s3a = results["s3a_dynamic_hvdc_bess_deg20"]
+    s3b = results["s3b_dynamic_hvdc_bess_deg0"]
+    s4_300_no = results["s4_gb300_no_bess"]
+    s4_300_bess = results["s4_gb300_bess_deg20"]
+    s4_0_no = results["s4_gb0_no_bess"]
+    s4_0_bess = results["s4_gb0_bess_deg20"]
+
+    for r in results.values():
         sm = r["summary"]
         assert sm["solver_status"] == "ok"
         assert sm["solver_condition"] == "optimal"
@@ -169,9 +158,28 @@ def test_scenarios_hvdc_bess_monotonicity_and_ac_audit(slice_24h: pd.DataFrame, 
         assert sm["ac_pf_converged_rate"] == pytest.approx(1.0)
         assert math.isfinite(sm["ac_v_min_pu"]) and math.isfinite(sm["ac_v_max_pu"])
         assert 0.85 <= sm["ac_v_min_pu"] <= sm["ac_v_max_pu"] <= 1.15
+        assert sm["max_dc_trafo_loading_pct"] >= 0.0
+        assert sm["max_ac_trafo_loading_pct"] >= 0.0
+        assert sm["residual_ac_overload_branch_hours"] == (
+            sm["residual_ac_overload_line_hours"] + sm["residual_ac_overload_trafo_hours"]
+        )
+        assert sm["max_ac_minus_dc_gap_pct"] >= max(
+            sm["max_ac_minus_dc_line_gap_pct"], sm["max_ac_minus_dc_trafo_gap_pct"]
+        ) - 1e-9
         if sm["has_bess"]:
             assert sm["bess_max_simultaneous_mw"] < 1e-4
             assert sm["bess_cyclic_soc_err_mwh"] < 1e-4
+
+    # S1 binds strictly to clipped historical 2025 Energinet Great Belt schedule.
+    np.testing.assert_allclose(
+        s1["hourly_df"]["gb_net_flow_mw"].to_numpy(),
+        np.clip(slice_24h["gb_flow_mw"].to_numpy(dtype=float), -600.0, 600.0),
+        atol=1e-4,
+    )
+
+    # Guarantee BESS scenarios actively cycle so BESS monotonicity assertions are non-vacuous.
+    assert s3a["summary"]["total_bess_discharge_mwh"] > 0.0
+    assert s3b["summary"]["total_bess_discharge_mwh"] > 0.0
 
     # Strict cost monotonicity (identical non-negative cost table, nested feasible sets).
     eps = 1e-2
@@ -199,19 +207,41 @@ def test_scenarios_hvdc_bess_monotonicity_and_ac_audit(slice_24h: pd.DataFrame, 
     assert s4_0_no["summary"]["gb_max_abs_net_mw"] < 1e-4
 
 
+def test_network_builder_guards_and_hist_gb_clamping(slice_24h: pd.DataFrame, cfg: dict) -> None:
+    sub = slice_24h.iloc[:2].copy().reset_index(drop=True)
+    sub.loc[0, "gb_flow_mw"] = 645.0
+    sub.loc[1, "gb_flow_mw"] = -620.0
+    n, meta = build_dk_dual_island_network(sub, cfg=cfg, gb_mode="rigid_historical", gb_capacity_mw=600.0)
+    fwd = meta["forward_link"]
+    rev = meta["reverse_link"]
+    assert float(n.links_t.p_max_pu.loc[n.snapshots[0], fwd]) == pytest.approx(1.0)
+    assert float(n.links_t.p_min_pu.loc[n.snapshots[0], fwd]) == pytest.approx(1.0)
+    assert float(n.links_t.p_max_pu.loc[n.snapshots[0], rev]) == pytest.approx(0.0)
+    assert float(n.links_t.p_max_pu.loc[n.snapshots[1], rev]) == pytest.approx(1.0)
+    assert float(n.links_t.p_min_pu.loc[n.snapshots[1], rev]) == pytest.approx(1.0)
+    assert float(n.links_t.p_max_pu.loc[n.snapshots[1], fwd]) == pytest.approx(0.0)
+
+    with pytest.raises(ValueError, match="gb_mode"):
+        build_dk_dual_island_network(sub, cfg=cfg, gb_mode="invalid_mode")
+    with pytest.raises(ValueError, match="fixed_gb_setpoint_mw"):
+        build_dk_dual_island_network(sub, cfg=cfg, gb_mode="fixed_setpoint", gb_capacity_mw=300.0, fixed_gb_setpoint_mw=350.0)
+    with pytest.raises(ValueError, match="bess_c_deg_eur_mwh"):
+        build_dk_dual_island_network(sub, cfg=cfg, add_bess=True, bess_c_deg_eur_mwh=-1.0)
+
+
 def test_mode_a_hvdc_valve_lab_sweep_and_topology(storm_df: pd.DataFrame, cfg: dict) -> None:
     lab = run_mode_a_hvdc_lab(storm_df, cfg=cfg)
     sweep = lab["sweep_df"]
     nodes = lab["nodes_df"]
     edges = lab["edges_df"]
 
-    assert sweep["hvdc_setpoint_mw"].dtype == np.float64
-    assert sweep["gb_capacity_pct"].dtype == np.float64
-    assert not sweep.isna().any().any()
-    assert not nodes.isna().any().any()
-    assert not edges.isna().any().any()
+    for df in (sweep, nodes, edges):
+        assert df["hvdc_setpoint_mw"].dtype == np.float64
+        assert df["gb_capacity_pct"].dtype == np.float64
+        assert not df.isna().any().any()
 
-    # Base N-0 + 6 AC N-1 outages + Great Belt 50% + Great Belt 0% = 9 outage cases.
+    # Base N-0 (13) + 6 AC N-1 outages (6*13=78) + Great Belt 50% (7) + Great Belt 0% (1) = 99 points.
+    assert len(sweep) == 99
     outage_cases = sorted(sweep["outage_case"].unique().tolist())
     assert "Base N-0" in outage_cases
     assert "Great Belt 50%" in outage_cases
@@ -222,11 +252,17 @@ def test_mode_a_hvdc_valve_lab_sweep_and_topology(storm_df: pd.DataFrame, cfg: d
     base_pts = sorted(sweep.loc[sweep["outage_case"] == "Base N-0", "hvdc_setpoint_mw"].tolist())
     assert base_pts == [float(x) for x in range(-600, 601, 100)]
 
-    # Great Belt 50% restricted to [-300..+300], 0% strictly 0.0.
-    gb50_pts = sweep.loc[sweep["outage_case"] == "Great Belt 50%", "hvdc_setpoint_mw"]
-    assert float(gb50_pts.min()) == -300.0 and float(gb50_pts.max()) == 300.0
-    gb0_pts = sweep.loc[sweep["outage_case"] == "Great Belt 0%", "hvdc_setpoint_mw"]
-    assert list(gb0_pts) == [0.0]
+    # Great Belt 50% has exact 7 points [-300..+300], 0% strictly [0.0].
+    gb50_pts = sorted(sweep.loc[sweep["outage_case"] == "Great Belt 50%", "hvdc_setpoint_mw"].tolist())
+    assert gb50_pts == [float(x) for x in range(-300, 301, 100)]
+    gb0_pts = sweep.loc[sweep["outage_case"] == "Great Belt 0%", "hvdc_setpoint_mw"].tolist()
+    assert gb0_pts == [0.0]
+
+    # Combined residual AC overloads equals lines + transformers everywhere.
+    assert (
+        sweep["residual_ac_overloads"]
+        == sweep["residual_ac_overload_lines"] + sweep["residual_ac_overload_trafos"]
+    ).all()
 
     # 100% Dual-Slack AC PF convergence across every Mode A sweep point.
     assert bool(sweep["ac_pf_converged"].all())
@@ -240,10 +276,34 @@ def test_mode_a_hvdc_valve_lab_sweep_and_topology(storm_df: pd.DataFrame, cfg: d
     assert len(edges) == len(sweep) * 41
     assert set(edges["edge_type"].unique()) == {"line", "transformer", "hvdc"}
 
+    # Verify each AC outage marks the exact outaged line out of service with zero flow/loading.
+    for case in outage_cases:
+        if case.startswith("Outage: "):
+            target_line = case.removeprefix("Outage: ")
+            line_rows = edges.loc[(edges["outage_case"] == case) & (edges["edge_id"] == target_line)]
+            assert len(line_rows) == 13
+            assert not bool(line_rows["in_service"].any())
+            assert float(line_rows["p0_mw"].abs().max()) == 0.0
+            assert float(line_rows["loading_ac_pct"].max()) == 0.0
 
-def test_direct_dual_slack_ac_audit_rejects_missing_solution(slice_24h: pd.DataFrame, cfg: dict) -> None:
+    # Verify GREAT_BELT_HVDC is marked out of service at 0% capacity.
+    gb0_edge = edges.loc[(edges["outage_case"] == "Great Belt 0%") & (edges["edge_id"] == "GREAT_BELT_HVDC")]
+    assert len(gb0_edge) == 1
+    assert not bool(gb0_edge["in_service"].iloc[0])
+
+
+def test_direct_dual_slack_ac_audit_guards_missing_and_double_call(slice_24h: pd.DataFrame, cfg: dict) -> None:
     sub = slice_24h.iloc[:2].copy().reset_index(drop=True)
     n, meta = build_dk_dual_island_network(sub, cfg=cfg, gb_mode="dynamic")
     # Before optimization, generators_t.p is empty -> should raise ValueError loudly.
     with pytest.raises(ValueError, match="dispatch"):
+        run_dual_slack_ac_audit(n, cfg=cfg, meta=meta)
+
+    status, condition = n.optimize(solver_name=str(cfg["optimization"]["solver"]), include_objective_constant=False)
+    assert (status, condition) == ("ok", "optimal")
+    audit = run_dual_slack_ac_audit(n, cfg=cfg, meta=meta)
+    assert "lp_gen_p" in audit
+    assert not audit["lp_gen_p"].empty
+    # Calling run_dual_slack_ac_audit a second time on the same mutated network fails fast.
+    with pytest.raises(RuntimeError, match="already ran"):
         run_dual_slack_ac_audit(n, cfg=cfg, meta=meta)

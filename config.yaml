@@ -34,7 +34,7 @@ eds:
 network:
   base_case: "pandapower.networks.case14"
   base_mva: 100.0
-  frequency_hz: 50.0
+  frequency_hz: 50.0 # Nominal DK grid Hz; case14() mapper preserves native 60.0 Hz per ADR-001/ADR-007.
   dk1_scale: 10.0
   dk2_scale: 7.0
   dk1_slack_bus_idx: 0
