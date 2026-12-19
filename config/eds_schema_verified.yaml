@@ -1,0 +1,194 @@
+verified_at_utc: "2026-12-18T18:36:10+00:00"
+base_url: "https://api.energidataservice.dk"
+total_datasets_in_meta: 100
+
+cutovers:
+  day_ahead_pt15m_start: "2025-10-01"
+  imbalance_new_design_start: "2025-03-04T12:15:00"
+
+datasets:
+  day_ahead_pre_cutover:
+    name: "Elspotprices"
+    status: "discontinued_after_2025_09_30"
+    resolution: "PT1H"
+    time_cols: ["HourUTC", "HourDK"]
+    price_area_col: "PriceArea"
+    value_cols: ["SpotPriceEUR", "SpotPriceDKK"]
+    probe_window: "2025-06-01..2025-06-03"
+    # Capped by probe request parameter limit=200 (not full 2-day row count).
+    probe_total: 200
+    currency_audit:
+      count: 198
+      min: 7.4588
+      median: 7.4606
+      max: 7.4606
+      erm_ii_ref: 7.46038
+      ok: true
+
+  day_ahead_post_cutover:
+    name: "DayAheadPrices"
+    status: "active"
+    resolution: "PT15M"
+    time_cols: ["TimeUTC", "TimeDK"]
+    price_area_col: "PriceArea"
+    value_cols: ["DayAheadPriceEUR", "DayAheadPriceDKK"]
+    probe_window: "2025-10-05..2025-10-07"
+    # Capped by probe request parameter limit=200 (not full 2-day row count).
+    probe_total: 200
+    currency_audit:
+      count: 200
+      min: 7.4667
+      median: 7.4667
+      max: 7.4667
+      erm_ii_ref: 7.46038
+      ok: true
+
+  production_consumption_great_belt:
+    name: "ProductionConsumptionSettlement"
+    status: "active"
+    resolution: "PT1H"
+    time_cols: ["HourUTC", "HourDK"]
+    price_area_col: "PriceArea"
+    wind_cols:
+      - "OffshoreWindGe100MW_MWh"
+      - "OffshoreWindLt100MW_MWh"
+      - "OnshoreWindGe50kW_MWh"
+      - "OnshoreWindLt50kW_MWh"
+    solar_cols:
+      - "SolarPowerLt10kW_MWh"
+      - "SolarPowerGe10Lt40kW_MWh"
+      - "SolarPowerGe40kW_MWh"
+      - "SolarPowerSelfConMWh"
+    load_col: "GrossConsumptionMWh"
+    great_belt_col: "ExchangeGreatBelt_MWh"
+    other_cols:
+      - "CentralPowerMWh"
+      - "LocalPowerMWh"
+      - "CommercialPowerMWh"
+      - "LocalPowerSelfConMWh"
+      - "HydroPowerMWh"
+      - "PowerToHeatMWh"
+      - "GridLossDistributionMWh"
+      - "GridLossInterconnectorsMWh"
+      - "GridLossTransmissionMWh"
+      - "ExchangeNO_MWh"
+      - "ExchangeSE_MWh"
+      - "ExchangeGE_MWh"
+      - "ExchangeNL_MWh"
+      - "ExchangeGB_MWh"
+    probe_window: "2025-06-01..2025-06-03"
+    probe_total: 96
+
+  imbalance_pre_cutover:
+    name: "RegulatingBalancePowerdata"
+    status: "discontinued_after_2025_03_04"
+    resolution: "PT1H"
+    time_cols: ["HourUTC", "HourDK"]
+    price_area_col: "PriceArea"
+    value_cols:
+      - "ImbalancePriceEUR"
+      - "ImbalancePriceDKK"
+      - "ImbalanceMWh"
+      - "BalancingPowerPriceUpEUR"
+      - "BalancingPowerPriceDownEUR"
+      - "mFRRUpActBal"
+      - "mFRRDownActBal"
+      - "mFRRUpActSpec"
+      - "mFRRDownActSpec"
+    probe_window: "2025-02-01..2025-02-03"
+    probe_total: 96
+    currency_audit:
+      count: 96
+      min: 7.46174
+      median: 7.4618
+      max: 7.46184
+      erm_ii_ref: 7.46038
+      ok: true
+
+  imbalance_post_cutover:
+    name: "ImbalancePrice"
+    status: "active"
+    resolution: "PT15M"
+    time_cols: ["TimeUTC", "TimeDK"]
+    price_area_col: "PriceArea"
+    value_cols:
+      - "ImbalancePriceEUR"
+      - "ImbalancePriceDKK"
+      - "SpotPriceEUR"
+      - "DominatingDirection"
+      - "SatisfiedDemand"
+      - "aFRRUpMW"
+      - "aFRRDownMW"
+      - "aFRRVWAUpEUR"
+      - "aFRRVWADownEUR"
+      - "mFRRMarginalPriceUpEUR"
+      - "mFRRMarginalPriceDownEUR"
+    probe_window: "2025-06-01..2025-06-03"
+    # Capped by probe request parameter limit=200 (not full 2-day row count).
+    probe_total: 200
+    currency_audit:
+      count: 185
+      min: 7.45729
+      median: 7.46059
+      max: 7.46429
+      erm_ii_ref: 7.46038
+      ok: true
+
+  great_belt_cross_check:
+    name: "GenerationProdTypeExchange"
+    status: "active"
+    resolution: "PT1H"
+    time_cols: ["TimeUTC", "TimeDK"]
+    price_area_col: "PriceArea"
+    great_belt_col: "ExchangeGreatBelt"
+    probe_window: "2025-06-01..2025-06-03"
+    probe_total: 96
+
+deprecated_confirmed:
+  - name: "Transmissionlines"
+    probe_window: "2025-06-01..2025-06-03"
+    probe_total: 0
+    reason: "Discontinued on Energi Data Service; replaced by ProductionConsumptionSettlement.ExchangeGreatBelt_MWh"
+
+great_belt_sign_convention:
+  primary_dataset: "ProductionConsumptionSettlement"
+  source_column: "ExchangeGreatBelt_MWh"
+  row_sign_meaning: "+ = import INTO PriceArea; - = export OUT OF PriceArea"
+  # -DK1.ExchangeGreatBelt_MWh equals sending flow when DK1->DK2 (>0) and negative
+  # receiving flow when DK2->DK1 (<0); DK1 and DK2 magnitudes differ by ~1.2%-3.6% loss.
+  model_flow_definition: "gb_flow_mw = -DK1.ExchangeGreatBelt_MWh (+ = DK1->DK2 sending; - = DK2->DK1 negative receiving)"
+  verified_window: "2025-01-10..2025-01-12"
+  paired_hours_checked: 48
+  verified_dk1_min_mwh: -514.9
+  verified_dk1_max_mwh: 588.1
+  verified_dk2_min_mwh: -598.1
+  verified_dk2_max_mwh: 506.7
+  sample_loss_pairs:
+    - hour_utc: "2025-01-09T23:00:00"
+      dk1_mwh: -208.1
+      dk2_mwh: 204.6
+      loss_pct: 1.68
+    - hour_utc: "2025-01-10T00:00:00"
+      dk1_mwh: 344.8
+      dk2_mwh: -349.0
+      loss_pct: 1.20
+    - hour_utc: "2025-01-10T01:00:00"
+      dk1_mwh: 349.5
+      dk2_mwh: -354.4
+      loss_pct: 1.38
+    - hour_utc: "2025-01-10T02:00:00"
+      dk1_mwh: 359.2
+      dk2_mwh: -364.4
+      loss_pct: 1.43
+    - hour_utc: "2025-01-10T03:00:00"
+      dk1_mwh: 79.6
+      dk2_mwh: -81.4
+      loss_pct: 2.21
+    - hour_utc: "2025-01-10T04:00:00"
+      dk1_mwh: 48.5
+      dk2_mwh: -50.3
+      loss_pct: 3.58
+
+operational_notes:
+  - "Energinet enforces a ~4-minute rolling rate-limit cooldown per dataset; Task 2 must execute 1 bulk fetch per dataset and cache in data/raw/."
+  - "Observed HTTP 429 during repeated ProductionConsumptionSettlement query recovered cleanly via PoliteEdsSession Retry-After handling (~4m31s total wall time)."

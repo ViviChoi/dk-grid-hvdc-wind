@@ -1,0 +1,99 @@
+project:
+  name: "06_DK_grid_hvdc_wind"
+  title: "Denmark Dual-Island AC+HVDC Wind & Great Belt Benchmark"
+  honesty_banner: >-
+    Stylized Dual-Island AC+HVDC Benchmark (2x IEEE 14-Bus + 600 MW HVDC Link)
+    Driven by Real 2025 Energinet DK1/DK2 Wind & Imbalance Data
+  license: "MIT"
+
+data:
+  year: 2025
+  start_date: "2025-01-01"
+  end_date: "2025-12-31"
+  timezone: "Europe/Copenhagen"
+  probe_start: "2025-06-01"
+  probe_end: "2025-06-03"
+
+currency:
+  erm_ii_dkk_per_eur: 7.46038
+  dkk_eur_min: 7.2
+  dkk_eur_max: 7.7
+
+eds:
+  base_url: "https://api.energidataservice.dk"
+  allowed_hosts:
+    - "api.energidataservice.dk"
+  allow_redirects: false
+  max_retry_after_seconds: 360
+  min_interval_seconds: 1.1
+  timeout_connect_seconds: 10
+  timeout_read_seconds: 60
+  max_records_per_dataset: 200000
+  max_pages: 40
+
+network:
+  base_case: "pandapower.networks.case14"
+  base_mva: 100.0
+  frequency_hz: 50.0 # Nominal DK grid Hz; case14() mapper preserves native 60.0 Hz per ADR-001/ADR-007.
+  dk1_scale: 10.0
+  dk2_scale: 7.0
+  dk1_slack_bus_idx: 0
+  dk2_slack_bus_idx: 0
+  dk1_gb_bus_idx: 3
+  dk2_gb_bus_idx: 3
+  hv_line_s_nom_base_mva: 95.0
+  lv_line_s_nom_base_mva: 42.0
+  trafo_s_nom_base_mva: 70.0
+  outage_hv_line_indices:
+    - 2
+    - 3
+    - 5
+
+great_belt_hvdc:
+  p_nom_mw: 600.0
+  efficiency: 0.975
+  wheeling_cost_eur_per_mwh: 0.01
+  forward_link: "GB_DK1_to_DK2"
+  reverse_link: "GB_DK2_to_DK1"
+  contingency_levels_mw:
+    - 600.0
+    - 300.0
+    - 0.0
+
+bess:
+  dk1_power_mw: 100.0
+  dk1_energy_mwh: 200.0
+  dk2_power_mw: 50.0
+  dk2_energy_mwh: 100.0
+  round_trip_efficiency: 0.85
+  degradation_costs_eur_per_mwh:
+    - 20.0
+    - 0.0
+  cyclic_state_of_charge: true
+
+optimization:
+  solver: "highs"
+  storm_week_hours: 168
+  voll_eur_per_mwh: 3000.0
+  slack_min_cost_eur_mwh: 105.0
+  slack_max_cost_eur_mwh: 500.0
+  slack_da_spread_eur_mwh: 35.0
+  da_merit_offsets_dk1:
+    - 2.0
+    - 10.0
+    - 18.0
+    - 26.0
+  da_merit_offsets_dk2:
+    - 4.0
+    - 12.0
+    - 20.0
+    - 28.0
+  mode_a_hvdc_sweep_min_mw: -600.0
+  mode_a_hvdc_sweep_max_mw: 600.0
+  mode_a_hvdc_sweep_step_mw: 100.0
+
+voltage_audit:
+  normal_v_min_pu: 0.95
+  normal_v_max_pu: 1.05
+  smoke_v_min_pu: 0.85
+  smoke_v_max_pu: 1.15
