@@ -214,6 +214,7 @@ To verify strict 5-package cloud-runtime isolation (`requirements.txt` contains 
 - Machine-Readable Digest & Verified Code Anchors: [`docs/PROJECT_DIGEST.json`](docs/PROJECT_DIGEST.json)
 - Official Data, Model & Solver References: [`docs/REFERENCES.md`](docs/REFERENCES.md)
 - Phase Engineering Reports: [`phase_0.md`](reports/phase_0.md) · [`phase_1_probe.md`](reports/phase_1_probe.md) · [`phase_1.md`](reports/phase_1.md) · [`phase_2.md`](reports/phase_2.md) · [`phase_3.md`](reports/phase_3.md) · [`phase_4.md`](reports/phase_4.md) · [`phase_5.md`](reports/phase_5.md) · [`phase_6.md`](reports/phase_6.md)
-- **License:** [MIT License](LICENSE) — Copyright (c) 2026 Jiawen.
+- **Authors:** [Jiawen (@JW2000Cc)](https://github.com/JW2000Cc) & [ViviChoi (@ViviChoi)](https://github.com/ViviChoi)
+- **License:** [MIT License](LICENSE) — Copyright (c) 2026 Jiawen and ViviChoi.
 
 > *Data: Energinet Energi Data Service (DK1 & DK2). Engine: PyPSA (Dual-Island SCLOPF & AC PF) & HiGHS. MIT License*

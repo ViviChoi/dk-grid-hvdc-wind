@@ -9,6 +9,10 @@ description = "Stylized dual-island AC+HVDC benchmark (2x IEEE 14-bus + 600 MW G
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11,<3.12"
+authors = [
+    {name = "Jiawen"},
+    {name = "ViviChoi"},
+]
 dependencies = []
 
 [tool.setuptools.packages.find]
