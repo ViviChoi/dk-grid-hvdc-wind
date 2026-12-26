@@ -2,7 +2,7 @@
 
 Interactive dual-island AC+HVDC transmission congestion, Great Belt contingency, and BESS wear-hurdle benchmark built on native `PyPSA + HiGHS` N-1 SCLOPF, Dual-Slack AC Newton-Raphson auditing, and real 2025 Energinet `DK1`/`DK2` data — engineered for Nordic/Danish TSO, offshore wind, and energy-advisory workflows (Energinet, Ørsted, Vattenfall, CIP, Ea Energy Analyses, Danske Commodities).
 
-`MIT License` · `Python 3.11` · `Zero-Token Energinet API` · `PyPSA 1.2.4 + HiGHS 1.16.1` · `5-Page Streamlit Cockpit (Local-Only Pending Release)` · `1.28 MiB Processed Artifacts`
+[![Live App: Streamlit Cloud](https://img.shields.io/badge/Live%20App-Streamlit%20Cloud-FF4B4B?logo=streamlit&logoColor=white)](https://dk-grid-hvdc-wind.streamlit.app) `MIT License` · `Python 3.11` · `Zero-Token Energinet API` · `PyPSA 1.2.4 + HiGHS 1.16.1` · [Live 5-Page Streamlit Cockpit](https://dk-grid-hvdc-wind.streamlit.app) · `1.28 MiB Processed Artifacts`
 
 > **Honest Benchmark Disclosure:**
 > Stylized Dual-Island AC+HVDC Benchmark (2x IEEE 14-Bus + 600 MW Great Belt Link) Driven by Real 2025 Energinet DK1/DK2 Wind & Imbalance Data
@@ -215,6 +215,8 @@ To verify strict 5-package cloud-runtime isolation (`requirements.txt` contains 
 - Official Data, Model & Solver References: [`docs/REFERENCES.md`](docs/REFERENCES.md)
 - Phase Engineering Reports: [`phase_0.md`](reports/phase_0.md) · [`phase_1_probe.md`](reports/phase_1_probe.md) · [`phase_1.md`](reports/phase_1.md) · [`phase_2.md`](reports/phase_2.md) · [`phase_3.md`](reports/phase_3.md) · [`phase_4.md`](reports/phase_4.md) · [`phase_5.md`](reports/phase_5.md) · [`phase_6.md`](reports/phase_6.md)
 - **Authors:** [Jiawen (@JW2000Cc)](https://github.com/JW2000Cc) & [ViviChoi (@ViviChoi)](https://github.com/ViviChoi)
+- **Live Interactive Cockpit:** [https://dk-grid-hvdc-wind.streamlit.app](https://dk-grid-hvdc-wind.streamlit.app)
+- **Companion Denmark Market Project (Track 1):** [dk-bess-ancillary](https://github.com/ViviChoi/dk-bess-ancillary) ([Live App](https://dk-bess-ancillary.streamlit.app)) — Denmark BESS Multi-Market Revenue Stacking (DK1 vs. DK2)
 - **License:** [MIT License](LICENSE) — Copyright (c) 2026 Jiawen and ViviChoi.
 
 > *Data: Energinet Energi Data Service (DK1 & DK2). Engine: PyPSA (Dual-Island SCLOPF & AC PF) & HiGHS. MIT License*
